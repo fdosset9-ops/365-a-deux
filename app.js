@@ -1,5 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY, DATE_DEBUT, NB_JOURS } from './config.js';
+import * as CFG from './config.js';
+const { SUPABASE_URL, SUPABASE_ANON_KEY, DATE_DEBUT, NB_JOURS } = CFG;
+const VAPID_PUBLIC = CFG.VAPID_PUBLIC || '';
 
 const app = document.getElementById('app');
 const inCamera = document.getElementById('in-camera');
@@ -52,7 +54,7 @@ const fondDeux = () => `linear-gradient(90deg, ${couleur(S.duo[0])} 50%, ${coule
 
 async function chargerTout() {
   const [ph, st] = await Promise.all([
-    sb.from('photos').select('id,auteur,jour,chemin,legende,en_direct,cree_le').order('jour'),
+    sb.from('photos').select('id,auteur,jour,chemin,legende,en_direct,cree_le,couleur,lat,lon').order('jour'),
     sb.rpc('qui_a_poste', { d: aujourdhui() })
   ]);
   if (ph.error) throw ph.error;
@@ -230,7 +232,41 @@ async function compresser(file) {
   const c = document.createElement('canvas');
   c.width = Math.round(w * k); c.height = Math.round(h * k);
   c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
-  return await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.82));
+  const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.82));
+  let couleur = null;
+  try { couleur = couleurDominante(c); } catch { /* pas grave */ }
+  return { blob, couleur };
+}
+
+// Couleur dominante : on range les pixels par teinte (12 familles + gris) et on garde la famille la plus présente
+export function couleurDominante(canvas) {
+  const t = document.createElement('canvas'); t.width = 32; t.height = 32;
+  const ctx = t.getContext('2d'); ctx.drawImage(canvas, 0, 0, 32, 32);
+  const d = ctx.getImageData(0, 0, 32, 32).data;
+  return dominanteDepuisPixels(d);
+}
+export function dominanteDepuisPixels(d) {
+  const bacs = Array.from({ length: 13 }, () => ({ p: 0, r: 0, g: 0, b: 0 }));
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 510;
+    const s = mx === mn ? 0 : (mx - mn) / (255 - Math.abs(mx + mn - 255));
+    let k = 12, poids = 0.25;
+    if (s > 0.18 && l > 0.08 && l < 0.94) {
+      let h;
+      if (mx === r) h = ((g - b) / (mx - mn) + 6) % 6; else if (mx === g) h = (b - r) / (mx - mn) + 2; else h = (r - g) / (mx - mn) + 4;
+      k = Math.floor(h * 2) % 12;
+      poids = s * (1 - Math.abs(l - 0.5));
+    }
+    const bac = bacs[k]; bac.p += poids; bac.r += r * poids; bac.g += g * poids; bac.b += b * poids;
+  }
+  const couleurs = bacs.slice(0, 12);
+  let meilleur = couleurs.reduce((a, x) => (x.p > a.p ? x : a));
+  const totalCouleur = couleurs.reduce((a, x) => a + x.p, 0);
+  if (totalCouleur < bacs[12].p * 0.15) meilleur = bacs[12];
+  if (!meilleur.p) return null;
+  const hex = (v) => Math.round(v / meilleur.p).toString(16).padStart(2, '0');
+  return '#' + hex(meilleur.r) + hex(meilleur.g) + hex(meilleur.b);
 }
 
 async function apercu(file) {
@@ -238,8 +274,9 @@ async function apercu(file) {
   feuille.className = 'feuille';
   feuille.innerHTML = `<div class="panneau" role="dialog" aria-modal="true" aria-label="Poster ma photo"><p class="charge">Préparation de la photo…</p></div>`;
   document.body.appendChild(feuille);
-  let blob;
-  try { blob = await compresser(file); } catch { feuille.remove(); alert("Cette photo n'a pas pu être lue. Essaie avec une autre."); return; }
+  const lieuPromesse = S.enDirect && lieuActif() ? positionActuelle() : Promise.resolve(null);
+  let blob, couleurPhoto;
+  try { ({ blob, couleur: couleurPhoto } = await compresser(file)); } catch { feuille.remove(); alert("Cette photo n'a pas pu être lue. Essaie avec une autre."); return; }
   const url = URL.createObjectURL(blob);
   const jour = S.cible;
   feuille.querySelector('.panneau').innerHTML = `
@@ -253,7 +290,8 @@ async function apercu(file) {
   feuille.querySelector('#go').onclick = async (e) => {
     const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Envoi…';
     try {
-      await poster(jour, blob, feuille.querySelector('#leg').value.trim());
+      const lieu = await lieuPromesse;
+      await poster(jour, blob, feuille.querySelector('#leg').value.trim(), { couleur: couleurPhoto, lieu });
       URL.revokeObjectURL(url); feuille.remove();
       await chargerTout(); router();
     } catch (err) {
@@ -263,7 +301,7 @@ async function apercu(file) {
   };
 }
 
-async function poster(jour, blob, legende) {
+async function poster(jour, blob, legende, extra = {}) {
   const uid = S.session.user.id;
   const chemin = `${uid}/${jour}-${Date.now()}.jpg`;
   const ancienne = posteur(jour, S.moi);
@@ -273,7 +311,8 @@ async function poster(jour, blob, legende) {
     const del = await sb.from('photos').delete().eq('id', ancienne.id);
     if (del.error) { await sb.storage.from('photos').remove([chemin]); throw del.error; }
   }
-  const ins = await sb.from('photos').insert({ auteur: S.moi.email, user_id: uid, jour, chemin, legende: legende || null, en_direct: S.enDirect });
+  const ins = await sb.from('photos').insert({ auteur: S.moi.email, user_id: uid, jour, chemin, legende: legende || null, en_direct: S.enDirect,
+    couleur: extra.couleur || null, lat: extra.lieu?.lat ?? null, lon: extra.lieu?.lon ?? null });
   if (ins.error) { await sb.storage.from('photos').remove([chemin]); throw ins.error; }
   if (ancienne) await sb.storage.from('photos').remove([ancienne.chemin]);
 }
@@ -409,6 +448,8 @@ function stats() {
 
 function ecranRecap() {
   const t = aujourdhui();
+  const aDesCouleurs = S.photos.some((p) => p.couleur);
+  const modePhotos = aDesCouleurs && lireReglage('couleurs', 'photos') === 'photos';
   const g = grilleCoeur(NB_JOURS);
   const taille = Math.floor(Math.min(342, (app.clientWidth || 390) - 48) / g.cols);
   const jourDe = new Map(g.dedans.map((cell, i) => [cell, i]));
@@ -422,9 +463,11 @@ function ecranRecap() {
       if (j > t) st = `width:${Math.round(taille * .42)}px;height:${Math.round(taille * .42)}px;background:#D9D0D2`;
       else {
         const e = etat(j); const gros = Math.round(taille * .78), petit = Math.round(taille * .55);
-        st = e.deux ? `width:${gros}px;height:${gros}px;background:${fondDeux()}`
-          : e.moi ? `width:${petit}px;height:${petit}px;background:${couleur(S.moi)}`
-          : e.autre ? `width:${petit}px;height:${petit}px;background:${couleur(S.autre)}`
+        const teinte = (m) => (modePhotos && posteur(j, m)?.couleur) || couleur(m);
+        const fond2 = modePhotos ? `linear-gradient(90deg, ${teinte(S.duo[0])} 50%, ${teinte(S.duo[1])} 50%)` : fondDeux();
+        st = e.deux ? `width:${gros}px;height:${gros}px;background:${fond2}`
+          : e.moi ? `width:${petit}px;height:${petit}px;background:${teinte(S.moi)}`
+          : e.autre ? `width:${petit}px;height:${petit}px;background:${teinte(S.autre)}`
           : `width:${petit}px;height:${petit}px;border:1px solid var(--vide);box-sizing:border-box`;
       }
     }
@@ -440,6 +483,10 @@ function ecranRecap() {
     <div class="pile" style="align-items:center;gap:8px">
       <div class="coeur" style="grid-template-columns:repeat(${g.cols}, ${taille}px)">${pts}</div>
       <span class="note">un point = un jour</span>
+      ${aDesCouleurs ? `<div class="segment" role="group" aria-label="Couleurs du cœur">
+        <button type="button" data-couleurs="nous" aria-pressed="${!modePhotos}">Vos couleurs</button>
+        <button type="button" data-couleurs="photos" aria-pressed="${modePhotos}">Couleurs des photos</button>
+      </div>` : ''}
     </div>
     <div class="stats">
       <div><b>${s.deux}</b><span>jours à deux</span></div>
@@ -451,8 +498,21 @@ function ecranRecap() {
       <button class="btn-rond" id="zip" aria-label="Tout télécharger" style="border:1.5px solid ${couleur(S.duo[1])}" ${s.photos ? '' : 'disabled'}>${ic.telecharger(couleur(S.duo[1]))}</button>
     </div>
     <p class="note" id="zip-etat"></p>
+    ${S.photos.some((p) => p.lat != null) ? `<section class="pile" style="gap:10px">
+      <div class="haut" style="min-height:0"><b style="font-family:var(--titre);font-size:14px">Notre carte</b><span class="tampon" style="font-size:11px">${S.photos.filter((p) => p.lat != null).length} lieux</span></div>
+      <div id="carte" class="carte" role="region" aria-label="Carte des lieux de vos photos"></div>
+    </section>` : ''}
+    <section class="pile reglages" style="gap:4px">
+      <b style="font-family:var(--titre);font-size:14px;margin-bottom:6px">Réglages</b>
+      <div class="reglage"><div><span class="r1">Rappel du soir</span><span class="r2">Vers 21 h, si tu n'as pas encore posté</span></div><button type="button" class="switch" id="sw-rappel" role="switch" aria-checked="false" aria-label="Rappel du soir"><i></i></button></div>
+      <div class="reglage"><div><span class="r1">Lieu de mes photos</span><span class="r2">Pour la carte, seulement pour les photos prises dans l'app</span></div><button type="button" class="switch" id="sw-lieu" role="switch" aria-checked="${lieuActif()}" aria-label="Lieu de mes photos"><i></i></button></div>
+      <p class="note" id="reglage-etat" style="text-align:left"></p>
+    </section>
     <div class="deco"><button class="btn-lien" id="deco">Se déconnecter</button></div>
     ${nav('recap')}`;
+  app.querySelectorAll('[data-couleurs]').forEach((b) => { b.onclick = () => { ecrireReglage('couleurs', b.dataset.couleurs); ecranRecap(); }; });
+  brancherReglages();
+  if (document.getElementById('carte')) dessinerCarte().catch(() => { document.getElementById('carte').innerHTML = '<p class="note" style="padding:20px">La carte n\'a pas pu se charger.</p>'; });
   document.getElementById('film').onclick = film;
   document.getElementById('zip').onclick = toutTelecharger;
   document.getElementById('deco').onclick = async () => { await sb.auth.signOut(); location.hash = '#/'; location.reload(); };
@@ -509,6 +569,109 @@ async function toutTelecharger() {
   } catch (e) {
     etatZip.textContent = 'Le téléchargement a échoué : ' + (e.message || e);
   } finally { bouton.disabled = false; }
+}
+
+/* ---------- Réglages : stockage local ---------- */
+function lireReglage(cle, defaut) { try { return localStorage.getItem('365_' + cle) ?? defaut; } catch { return defaut; } }
+function ecrireReglage(cle, val) { try { localStorage.setItem('365_' + cle, val); } catch { /* rien */ } }
+const lieuActif = () => lireReglage('lieu', '0') === '1';
+
+/* ---------- Lieu ---------- */
+function positionActuelle(delai = 8000) {
+  return new Promise((ok) => {
+    if (!navigator.geolocation) return ok(null);
+    navigator.geolocation.getCurrentPosition(
+      (p) => ok({ lat: Math.round(p.coords.latitude * 1000) / 1000, lon: Math.round(p.coords.longitude * 1000) / 1000 }),
+      () => ok(null),
+      { enableHighAccuracy: false, timeout: delai, maximumAge: 10 * 60000 }
+    );
+  });
+}
+
+/* ---------- Carte de l'année ---------- */
+async function dessinerCarte() {
+  if (!document.querySelector('link[data-leaflet]')) {
+    const l = document.createElement('link'); l.rel = 'stylesheet'; l.dataset.leaflet = '1';
+    l.href = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'; document.head.appendChild(l);
+  }
+  const mod = await import('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/+esm'); const L = mod.default?.map ? mod.default : mod;
+  const el = document.getElementById('carte'); if (!el) return;
+  const carte = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false });
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+    maxZoom: 18, subdomains: 'abcd',
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>'
+  }).addTo(carte);
+  const points = [];
+  for (const m of S.duo) {
+    const sesPhotos = S.photos.filter((p) => p.auteur === m.email && p.lat != null).sort((a, b) => (a.jour < b.jour ? -1 : 1));
+    const trace = sesPhotos.map((p) => [p.lat, p.lon]);
+    if (trace.length > 1) L.polyline(trace, { color: couleur(m), weight: 1.5, opacity: 0.4 }).addTo(carte);
+    for (const p of sesPhotos) {
+      points.push([p.lat, p.lon]);
+      L.circleMarker([p.lat, p.lon], { radius: 5, color: '#FFFFFF', weight: 1.5, fillColor: couleur(m), fillOpacity: 1 })
+        .bindPopup(`<b>${esc(m.prenom)}</b> · ${dateCourte(p.jour)}<br><a href="#/jour/${p.jour}">Voir ce jour</a>`)
+        .addTo(carte);
+    }
+  }
+  if (points.length === 1) carte.setView(points[0], 13); else carte.fitBounds(points, { padding: [24, 24], maxZoom: 14 });
+}
+
+/* ---------- Rappel du soir (notifications) ---------- */
+function versOctets(b64) {
+  const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+  const brut = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from([...brut].map((c) => c.charCodeAt(0)));
+}
+const notifsPossibles = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!VAPID_PUBLIC;
+const estInstallee = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+async function abonnementActuel() {
+  if (!notifsPossibles()) return null;
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+
+async function activerRappel() {
+  if (!VAPID_PUBLIC) throw new Error("il manque la ligne VAPID_PUBLIC dans config.js");
+  if (!notifsPossibles()) throw new Error(/iPhone|iPad/.test(navigator.userAgent) && !estInstallee() ? "sur iPhone, installe d'abord l'app sur l'écran d'accueil puis ouvre-la depuis l'icône" : "ce navigateur ne gère pas les notifications");
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') throw new Error('notifications refusées (à autoriser dans les réglages du téléphone)');
+  const reg = await navigator.serviceWorker.ready;
+  let abo = await reg.pushManager.getSubscription();
+  if (!abo) abo = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: versOctets(VAPID_PUBLIC) });
+  const j = abo.toJSON();
+  const { error } = await sb.from('push_abos').upsert({ endpoint: j.endpoint, auteur: S.moi.email, abo: j });
+  if (error) throw error;
+  reg.showNotification('Rappel activé', { body: "Tu recevras un petit mot vers 21 h si tu n'as pas posté.", icon: 'icons/icon-192.png', tag: 'rappel' });
+}
+
+async function desactiverRappel() {
+  const abo = await abonnementActuel();
+  if (abo) { await sb.from('push_abos').delete().eq('endpoint', abo.endpoint); await abo.unsubscribe(); }
+}
+
+async function brancherReglages() {
+  const swR = document.getElementById('sw-rappel'); const swL = document.getElementById('sw-lieu');
+  const etatR = document.getElementById('reglage-etat');
+  if (!swR) return;
+  abonnementActuel().then((a) => swR.setAttribute('aria-checked', String(!!a))).catch(() => {});
+  swR.onclick = async () => {
+    const actif = swR.getAttribute('aria-checked') === 'true';
+    swR.disabled = true; etatR.textContent = actif ? 'Désactivation…' : 'Activation…';
+    try {
+      if (actif) { await desactiverRappel(); swR.setAttribute('aria-checked', 'false'); etatR.textContent = 'Rappel désactivé.'; }
+      else { await activerRappel(); swR.setAttribute('aria-checked', 'true'); etatR.textContent = 'Rappel activé pour ce téléphone.'; }
+    } catch (e) { etatR.textContent = 'Impossible : ' + (e.message || e); }
+    swR.disabled = false;
+  };
+  swL.onclick = async () => {
+    if (lieuActif()) { ecrireReglage('lieu', '0'); swL.setAttribute('aria-checked', 'false'); etatR.textContent = 'Le lieu ne sera plus enregistré.'; return; }
+    etatR.textContent = 'Autorise la localisation quand le téléphone le demande…';
+    const p = await positionActuelle(15000);
+    if (!p) { etatR.textContent = 'Localisation refusée ou indisponible (à autoriser dans les réglages du téléphone).'; return; }
+    ecrireReglage('lieu', '1'); swL.setAttribute('aria-checked', 'true');
+    etatR.textContent = 'Le lieu sera enregistré pour tes prochaines photos prises dans l\'app.';
+  };
 }
 
 /* ---------- Navigation ---------- */

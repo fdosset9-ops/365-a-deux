@@ -104,7 +104,7 @@ h1 { margin: 0; font-family: var(--titre); font-weight: 700; letter-spacing: -.0
 .deco { text-align: center; }
 
 /* Nav capsule */
-.nav { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 18px); width: min(350px, calc(100% - 40px)); height: 64px; padding: 6px; border-radius: 32px; background: var(--surface); border: 1px solid var(--trait); display: flex; align-items: center; gap: 4px; z-index: 5; }
+.nav { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 18px); width: min(350px, calc(100% - 40px)); height: 64px; padding: 6px; border-radius: 32px; background: var(--surface); border: 1px solid var(--trait); display: flex; align-items: center; gap: 4px; z-index: 1000; }
 .nav a { width: 64px; height: 50px; border-radius: 25px; display: flex; align-items: center; justify-content: center; text-decoration: none; font-size: 14px; font-weight: 700; gap: 8px; }
 .nav a.actif { flex-grow: 1; background: var(--encre); color: #fff; }
 
@@ -122,3 +122,19 @@ label { font-size: 13px; font-weight: 700; color: var(--texte-2); }
 .connexion { justify-content: center; gap: 18px; }
 .charge { margin: auto; font-family: var(--mono); font-size: 13px; color: var(--texte-3); }
 a.case { text-decoration: none; }
+
+/* Mise à jour 1 : segment couleurs, carte, réglages */
+.segment { display: inline-flex; padding: 3px; border-radius: 20px; background: var(--surface); border: 1px solid var(--trait); gap: 2px; }
+.segment button { border: 0; background: transparent; height: 34px; padding: 0 12px; border-radius: 17px; font-size: 12px; font-weight: 700; color: var(--texte-2); cursor: pointer; }
+.segment button[aria-pressed="true"] { background: var(--encre); color: #fff; }
+.carte { position: relative; z-index: 0; isolation: isolate; width: 100%; height: 300px; border-radius: 18px; overflow: hidden; background: var(--surface); border: 1px solid var(--trait); }
+.carte .leaflet-popup-content { font-family: var(--corps); font-size: 13px; }
+.carte .leaflet-popup-content a { color: var(--encre); font-weight: 700; }
+.reglage { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 10px 0; border-top: 1px solid var(--trait); }
+.reglage .r1 { display: block; font-size: 14px; font-weight: 700; }
+.reglage .r2 { display: block; font-size: 12px; color: var(--texte-2); margin-top: 2px; }
+.switch { flex-shrink: 0; width: 52px; height: 32px; border-radius: 16px; border: 0; padding: 3px; background: #CFC6C8; cursor: pointer; display: flex; align-items: center; transition: background .2s; }
+.switch i { width: 26px; height: 26px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: transform .2s; }
+.switch[aria-checked="true"] { background: var(--c1); }
+.switch[aria-checked="true"] i { transform: translateX(20px); }
+.switch:disabled { opacity: .6; }

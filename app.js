@@ -810,17 +810,42 @@ async function dessinerCarte() {
   else carte.fitBounds(pts, { padding: [30, 30], maxZoom: 14 });
 
   // chiffres sous la carte (sur toute l'année)
-  const tous = lieux(S.photos, S.duo);
   const info = document.getElementById('carte-info');
   if (info) {
-    if (!tous.length) info.textContent = '';
-    else {
-      const maison = [tous[0].lat, tous[0].lon];
-      const loin = tous.reduce((acc, l) => Math.max(acc, distanceKm(maison, [l.lat, l.lon])), 0);
-      const ensemble = tous.reduce((acc, l) => acc + l.ensemble, 0);
-      info.innerHTML = `<span><b>${tous.length}</b> lieu${tous.length > 1 ? 'x' : ''}</span><span><b>${loin < 1 ? '–' : Math.round(loin) + ' km'}</b> le plus loin</span><span><b>${ensemble}</b> jour${ensemble > 1 ? 's' : ''} au même endroit</span>`;
-    }
+    const st = statsCarte(S.photos, S.duo);
+    const km = (v) => (v == null ? '–' : v < 1 ? '< 1 km' : new Intl.NumberFormat('fr-FR').format(Math.round(v)) + ' km');
+    info.innerHTML = !st.lieux ? '' : `
+      <span><b>${st.lieux}</b> lieu${st.lieux > 1 ? 'x' : ''}</span>
+      <span><b>${st.ensemble}</b> jour${st.ensemble > 1 ? 's' : ''} au même endroit</span>
+      <span><b>${km(st.ecartMoyen)}</b> entre vous, en moyenne</span>
+      <span title="${S.duo.map((m) => `${esc(m.prenom)} : ${km(st.parcouru[m.email])}`).join(' · ')}"><b>${km(st.parcouruTotal)}</b> parcourus à vous deux</span>`;
   }
+}
+
+// Stats de la carte : distance moyenne entre vous (jours où vous avez tous les deux un lieu)
+// et kilomètres parcourus (d'une photo à la suivante, pour chacun)
+export function statsCarte(photos, duo) {
+  const avecLieu = photos.filter((p) => p.lat != null);
+  const tous = lieux(avecLieu, duo);
+  const parJour = new Map();
+  for (const p of avecLieu) { if (!parJour.has(p.jour)) parJour.set(p.jour, {}); parJour.get(p.jour)[p.auteur] = p; }
+  const ecarts = [];
+  for (const j of parJour.values()) {
+    const [a, b] = duo.map((m) => j[m.email]);
+    if (a && b) ecarts.push(distanceKm([a.lat, a.lon], [b.lat, b.lon]));
+  }
+  const parcouru = {};
+  for (const m of duo) {
+    const suite = avecLieu.filter((p) => p.auteur === m.email).sort((x, y) => (x.jour < y.jour ? -1 : 1));
+    parcouru[m.email] = suite.reduce((acc, p, i) => (i ? acc + distanceKm([suite[i - 1].lat, suite[i - 1].lon], [p.lat, p.lon]) : 0), 0);
+  }
+  return {
+    lieux: tous.length,
+    ensemble: tous.reduce((acc, l) => acc + l.ensemble, 0),
+    ecartMoyen: ecarts.length ? ecarts.reduce((a, b) => a + b, 0) / ecarts.length : null,
+    parcouru,
+    parcouruTotal: Object.values(parcouru).reduce((a, b) => a + b, 0)
+  };
 }
 
 function controlesCarte() {

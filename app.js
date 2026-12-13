@@ -204,7 +204,8 @@ async function ecranAujourdhui() {
     </div>
     <div class="actions">
       ${mienne
-        ? `<p class="poste-ok">Ta photo du jour est postée.</p><button class="btn-lien" data-poster="${t}" data-mode="galerie">Remplacer ma photo</button>`
+        ? `<p class="poste-ok">Ta photo du jour est postée.</p>
+           <div class="rangee" style="justify-content:center;gap:4px"><button class="btn-lien" data-legende="${mienne.id}">${mienne.legende ? 'Modifier ma légende' : 'Ajouter une légende'}</button><button class="btn-lien" data-poster="${t}" data-mode="galerie">Remplacer ma photo</button></div>`
         : `<button class="btn" style="background:${couleur(S.moi)}" data-poster="${t}" data-mode="camera">${ic.photo('#FFFFFF')}Prendre ma photo</button>
            <button class="btn-lien" data-poster="${t}" data-mode="galerie">ou choisir dans la galerie</button>`}
       ${rattrapage ? `<button class="btn-lien" data-poster="${hier}" data-mode="galerie">Tu as oublié hier ? Rattraper le ${dateCourte(hier)}</button>` : ''}
@@ -228,11 +229,11 @@ async function compresser(file) {
     src = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = URL.createObjectURL(file); });
   }
   const w = src.width || src.naturalWidth; const h = src.height || src.naturalHeight;
-  const k = Math.min(1, 1600 / Math.max(w, h));
+  const k = Math.min(1, 2048 / Math.max(w, h));
   const c = document.createElement('canvas');
   c.width = Math.round(w * k); c.height = Math.round(h * k);
   c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
-  const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.82));
+  const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.85));
   let couleur = null;
   try { couleur = couleurDominante(c); } catch { /* pas grave */ }
   return { blob, couleur };
@@ -404,6 +405,7 @@ async function ecranJour(jour) {
       ${polaroid(S.autre, { photo: sienne, url: lien(sienne?.chemin), cache: jour === t && !mienne && !!S.autreAujourdhui, classe: 'a', vide: 'pas de photo' })}
       ${polaroid(S.moi, { photo: mienne, url: lien(mienne?.chemin), classe: 'b', vide: 'pas de photo' })}
     </div>
+    ${mienne ? `<div style="text-align:center;margin-top:-8px"><button class="btn-lien" data-legende="${mienne.id}">${mienne.legende ? 'Modifier ma légende' : 'Ajouter une légende'}</button></div>` : ''}
     <div class="navjours">
       ${avant >= DATE_DEBUT ? `<a class="btn-contour" href="#/jour/${avant}" style="text-decoration:none;color:var(--encre)">${ic.gauche}${dateCourte(avant)}</a>` : '<span></span>'}
       ${apres <= t ? `<a class="btn-contour" href="#/jour/${apres}" style="text-decoration:none;color:var(--encre)">${dateCourte(apres)}${ic.droite}</a>` : '<span></span>'}
@@ -504,7 +506,7 @@ function ecranRecap() {
     </section>` : ''}
     <section class="pile reglages" style="gap:4px">
       <b style="font-family:var(--titre);font-size:14px;margin-bottom:6px">Réglages</b>
-      <div class="reglage"><div><span class="r1">Rappel du soir</span><span class="r2">Vers 21 h, si tu n'as pas encore posté</span></div><button type="button" class="switch" id="sw-rappel" role="switch" aria-checked="false" aria-label="Rappel du soir"><i></i></button></div>
+      <div class="reglage"><div><span class="r1">Notifications</span><span class="r2">Quand l'autre poste, et vers 21 h si tu n'as pas posté</span></div><button type="button" class="switch" id="sw-rappel" role="switch" aria-checked="false" aria-label="Notifications"><i></i></button></div>
       <div class="reglage"><div><span class="r1">Lieu de mes photos</span><span class="r2">Pour la carte, seulement pour les photos prises dans l'app</span></div><button type="button" class="switch" id="sw-lieu" role="switch" aria-checked="${lieuActif()}" aria-label="Lieu de mes photos"><i></i></button></div>
       <p class="note" id="reglage-etat" style="text-align:left"></p>
     </section>
@@ -570,6 +572,47 @@ async function toutTelecharger() {
     etatZip.textContent = 'Le téléchargement a échoué : ' + (e.message || e);
   } finally { bouton.disabled = false; }
 }
+
+/* ---------- Modifier sa légende ---------- */
+function editerLegende(id) {
+  const photo = S.photos.find((p) => p.id === id && p.auteur === S.moi.email);
+  if (!photo) return;
+  const feuille = document.createElement('div');
+  feuille.className = 'feuille';
+  feuille.innerHTML = `<form class="panneau" role="dialog" aria-modal="true" aria-label="Modifier ma légende">
+    <div class="haut"><span class="tampon">${tampon(photo.jour)}</span><button type="button" class="fleche" id="annuler" aria-label="Annuler">${ic.croix}</button></div>
+    <label for="leg2">Ta légende</label>
+    <input id="leg2" class="champ" maxlength="80" placeholder="Quelques mots…" value="${esc(photo.legende || '')}">
+    <button class="btn" style="background:${couleur(S.moi)}">Enregistrer</button>
+    <p class="erreur" id="err2"></p>
+  </form>`;
+  document.body.appendChild(feuille);
+  const champ = feuille.querySelector('#leg2'); champ.focus();
+  feuille.querySelector('#annuler').onclick = () => feuille.remove();
+  feuille.querySelector('form').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = feuille.querySelector('.btn'); btn.disabled = true; btn.textContent = 'Enregistrement…';
+    const legende = champ.value.trim() || null;
+    const { error } = await sb.from('photos').update({ legende }).eq('id', photo.id);
+    if (error) { btn.disabled = false; btn.textContent = 'Réessayer'; feuille.querySelector('#err2').textContent = "Impossible d'enregistrer : " + error.message; return; }
+    photo.legende = legende; feuille.remove(); router();
+  };
+}
+
+/* ---------- La photo de l'autre arrive en direct ---------- */
+let empreinte = '';
+const calculerEmpreinte = () => S.photos.map((p) => p.id + (p.legende || '')).join('|') + '#' + (S.autreAujourdhui?.cree_le || '');
+setInterval(async () => {
+  if (!S.moi || document.visibilityState !== 'visible' || document.querySelector('.feuille, .film')) return;
+  const h = location.hash || '#/';
+  if (!(h === '#/' || h === '#' || h.startsWith('#/jour/') || h.startsWith('#/calendrier'))) return;
+  try {
+    await chargerTout();
+    const nouvelle = calculerEmpreinte();
+    if (empreinte && nouvelle !== empreinte) router();
+    empreinte = nouvelle;
+  } catch { /* réseau capricieux : on réessaiera */ }
+}, 20000);
 
 /* ---------- Réglages : stockage local ---------- */
 function lireReglage(cle, defaut) { try { return localStorage.getItem('365_' + cle) ?? defaut; } catch { return defaut; } }
@@ -642,7 +685,7 @@ async function activerRappel() {
   const j = abo.toJSON();
   const { error } = await sb.from('push_abos').upsert({ endpoint: j.endpoint, auteur: S.moi.email, abo: j });
   if (error) throw error;
-  reg.showNotification('Rappel activé', { body: "Tu recevras un petit mot vers 21 h si tu n'as pas posté.", icon: 'icons/icon-192.png', tag: 'rappel' });
+  reg.showNotification('Notifications activées', { body: "Un petit mot vers 21 h si tu n'as pas posté, et quand l'autre poste sa photo.", icon: 'icons/icon-192.png', tag: 'rappel' });
 }
 
 async function desactiverRappel() {
@@ -659,8 +702,8 @@ async function brancherReglages() {
     const actif = swR.getAttribute('aria-checked') === 'true';
     swR.disabled = true; etatR.textContent = actif ? 'Désactivation…' : 'Activation…';
     try {
-      if (actif) { await desactiverRappel(); swR.setAttribute('aria-checked', 'false'); etatR.textContent = 'Rappel désactivé.'; }
-      else { await activerRappel(); swR.setAttribute('aria-checked', 'true'); etatR.textContent = 'Rappel activé pour ce téléphone.'; }
+      if (actif) { await desactiverRappel(); swR.setAttribute('aria-checked', 'false'); etatR.textContent = 'Notifications désactivées.'; }
+      else { await activerRappel(); swR.setAttribute('aria-checked', 'true'); etatR.textContent = 'Notifications activées pour ce téléphone.'; }
     } catch (e) { etatR.textContent = 'Impossible : ' + (e.message || e); }
     swR.disabled = false;
   };
@@ -691,6 +734,8 @@ async function router() {
 app.addEventListener('click', (e) => {
   const p = e.target.closest('[data-poster]');
   if (p) { choisir(p.dataset.poster, p.dataset.mode); return; }
+  const lg = e.target.closest('[data-legende]');
+  if (lg) { editerLegende(lg.dataset.legende); return; }
   const m = e.target.closest('[data-mois]');
   if (m && !m.disabled) { S.mois = moisSuivant(S.mois, Number(m.dataset.mois)); ecranCalendrier(); }
 });
@@ -717,6 +762,7 @@ async function demarrer() {
   S.duo = membres;
   S.autre = membres.find((m) => m !== S.moi);
   await chargerTout();
+  empreinte = calculerEmpreinte();
   router();
 }
 

@@ -22,6 +22,8 @@ const dateLongue = (s) => { const t = fmtLong.format(versDate(s)); return t.char
 const fmtCourt = new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', day: 'numeric', month: 'long' });
 const dateCourte = (s) => fmtCourt.format(versDate(s));
 const fmtMois = new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', month: 'long' });
+const fmtMoisCourt = new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', month: 'short' });
+const moisCourt = (s) => fmtMoisCourt.format(versDate(s));
 const nomMois = (s) => { const t = fmtMois.format(versDate(s)); return t.charAt(0).toUpperCase() + t.slice(1); };
 const heure = (iso) => new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -191,6 +193,9 @@ async function ecranAujourdhui() {
   const lien = await urlsSignees([mienne?.chemin, sienne?.chemin]);
   const n = serie(t);
   const hier = ajouterJours(t, -1);
+  // première fois qu'on découvre la photo de l'autre aujourd'hui : on la retourne
+  const aReveler = !!(mienne && sienne) && lireReglage('revele_' + t, '0') !== '1';
+  if (aReveler) ecrireReglage('revele_' + t, '1');
   const rattrapage = hier >= DATE_DEBUT && !posteur(hier, S.moi);
   app.className = '';
   app.innerHTML = `${marque}
@@ -199,7 +204,7 @@ async function ecranAujourdhui() {
       <p class="sous">${n > 1 ? `${n} jours d'affilée à deux` : n === 1 ? '1 jour à deux, la série commence' : 'Une photo chacun, et la série démarre'}</p>
     </div>
     <div class="duo">
-      ${polaroid(S.autre, { photo: sienne, url: lien(sienne?.chemin), cache: !mienne && !!S.autreAujourdhui, classe: 'g' })}
+      ${polaroid(S.autre, { photo: sienne, url: lien(sienne?.chemin), cache: !mienne && !!S.autreAujourdhui, classe: 'g' + (aReveler ? ' revele' : '') })}
       ${polaroid(S.moi, { photo: mienne, url: lien(mienne?.chemin), classe: 'd' })}
     </div>
     <div class="actions">
@@ -275,7 +280,7 @@ async function apercu(file) {
   feuille.className = 'feuille';
   feuille.innerHTML = `<div class="panneau" role="dialog" aria-modal="true" aria-label="Poster ma photo"><p class="charge">Préparation de la photo…</p></div>`;
   document.body.appendChild(feuille);
-  const lieuPromesse = S.enDirect && lieuActif() ? positionActuelle() : Promise.resolve(null);
+  const lieuPromesse = !lieuActif() ? Promise.resolve(null) : S.enDirect ? positionActuelle() : lieuDansPhoto(file);
   let blob, couleurPhoto;
   try { ({ blob, couleur: couleurPhoto } = await compresser(file)); } catch { feuille.remove(); alert("Cette photo n'a pas pu être lue. Essaie avec une autre."); return; }
   const url = URL.createObjectURL(blob);
@@ -294,6 +299,8 @@ async function apercu(file) {
       const lieu = await lieuPromesse;
       await poster(jour, blob, feuille.querySelector('#leg').value.trim(), { couleur: couleurPhoto, lieu });
       URL.revokeObjectURL(url); feuille.remove();
+      try { navigator.vibrate?.([18, 40, 18]); } catch { /* iPhone : pas de vibration */ }
+      battement();
       await chargerTout(); router();
     } catch (err) {
       btn.disabled = false; btn.textContent = 'Réessayer';
@@ -511,20 +518,33 @@ function ecranRecap() {
       <button class="btn-rond" id="zip" aria-label="Tout télécharger" style="border:1.5px solid ${couleur(S.duo[1])}" ${s.photos ? '' : 'disabled'}>${ic.telecharger(couleur(S.duo[1]))}</button>
     </div>
     <p class="note" id="zip-etat"></p>
-    ${S.photos.some((p) => p.lat != null) ? `<section class="pile" style="gap:10px">
-      <div class="haut" style="min-height:0"><b style="font-family:var(--titre);font-size:14px">Notre carte</b><span class="tampon" style="font-size:11px">${S.photos.filter((p) => p.lat != null).length} lieux</span></div>
+    <section class="pile" style="gap:10px">
+      <div class="haut" style="min-height:0"><b style="font-family:var(--titre);font-size:14px">Notre carte</b><span class="tampon" style="font-size:11px">${(() => { const n = S.photos.filter((p) => p.lat != null).length; return n > 1 ? n + ' lieux' : n + ' lieu'; })()}</span></div>
+      ${S.photos.some((p) => p.lat != null) ? controlesCarte() : ''}
       <div id="carte" class="carte" role="region" aria-label="Carte des lieux de vos photos"></div>
-    </section>` : ''}
+      ${S.photos.some((p) => p.lat != null)
+        ? `<div class="carte-info" id="carte-info"></div>
+           <div class="legende" style="justify-content:space-between"><span><i class="pastille" style="background:${fondDeux()}"></i>vous deux</span>${S.duo.map((m) => `<span><i class="pastille" style="background:${couleur(m)}"></i>${esc(m.prenom)}</span>`).join('')}<button type="button" class="btn-lien" id="trajets" style="padding:6px 0">${lireReglage('trajets', '0') === '1' ? 'Masquer les trajets' : 'Afficher les trajets'}</button></div>
+           <p class="note" style="text-align:left">Plus le cercle est grand, plus vous y avez pris de photos.</p>`
+        : '<p class="note">La carte se remplira avec les photos qui ont un lieu (réglage « Lieu de mes photos » ci-dessous).</p>'}
+    </section>
     <section class="pile reglages" style="gap:4px">
       <b style="font-family:var(--titre);font-size:14px;margin-bottom:6px">Réglages</b>
       <div class="reglage"><div><span class="r1">Notifications</span><span class="r2">Quand l'autre poste, et vers 21 h si tu n'as pas posté</span></div><button type="button" class="switch" id="sw-rappel" role="switch" aria-checked="false" aria-label="Notifications"><i></i></button></div>
-      <div class="reglage"><div><span class="r1">Lieu de mes photos</span><span class="r2">Pour la carte, seulement pour les photos prises dans l'app</span></div><button type="button" class="switch" id="sw-lieu" role="switch" aria-checked="${lieuActif()}" aria-label="Lieu de mes photos"><i></i></button></div>
+      <div class="reglage"><div><span class="r1">Lieu de mes photos</span><span class="r2">Pour la carte de l'année</span></div><button type="button" class="switch" id="sw-lieu" role="switch" aria-checked="${lieuActif()}" aria-label="Lieu de mes photos"><i></i></button></div>
       <p class="note" id="reglage-etat" style="text-align:left"></p>
     </section>
     <div class="deco"><button class="btn-lien" id="deco">Se déconnecter</button></div>
     ${nav('recap')}`;
   app.querySelectorAll('[data-couleurs]').forEach((b) => { b.onclick = () => { ecrireReglage('couleurs', b.dataset.couleurs); ecranRecap(); }; });
   brancherReglages();
+  app.querySelectorAll('[data-carte-mois]').forEach((b) => { b.onclick = () => {
+    ecrireReglage('carte_mois', b.dataset.carteMois);
+    app.querySelectorAll('[data-carte-mois]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    dessinerCarte();
+  }; });
+  const bt = document.getElementById('trajets');
+  if (bt) bt.onclick = () => { const on = lireReglage('trajets', '0') !== '1'; ecrireReglage('trajets', on ? '1' : '0'); bt.textContent = on ? 'Masquer les trajets' : 'Afficher les trajets'; dessinerCarte(); };
   if (document.getElementById('carte')) dessinerCarte().catch(() => { document.getElementById('carte').innerHTML = '<p class="note" style="padding:20px">La carte n\'a pas pu se charger.</p>'; });
   document.getElementById('film').onclick = film;
   document.getElementById('zip').onclick = toutTelecharger;
@@ -642,7 +662,48 @@ function positionActuelle(delai = 8000) {
   });
 }
 
+// Coordonnées GPS enregistrées dans la photo elle-même (si le téléphone les a gardées)
+async function lieuDansPhoto(file) {
+  try {
+    const mod = await import('https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/lite.esm.mjs');
+    const exifr = mod.default?.gps ? mod.default : mod;
+    const g = await exifr.gps(file);
+    if (g && Number.isFinite(g.latitude) && Number.isFinite(g.longitude)) {
+      return { lat: Math.round(g.latitude * 1000) / 1000, lon: Math.round(g.longitude * 1000) / 1000 };
+    }
+  } catch { /* pas de GPS dans la photo */ }
+  return null;
+}
+
 /* ---------- Carte de l'année ---------- */
+const cleLieu = (p) => `${p.lat.toFixed(3)},${p.lon.toFixed(3)}`;
+function distanceKm(a, b) {
+  const R = 6371, rad = (d) => (d * Math.PI) / 180;
+  const dLat = rad(b[0] - a[0]), dLon = rad(b[1] - a[1]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+// Regroupe les photos par lieu : nombre par personne, jours passés ensemble au même endroit
+export function lieux(photos, duo) {
+  const parLieu = new Map();
+  for (const p of photos) {
+    if (p.lat == null) continue;
+    const k = cleLieu(p);
+    if (!parLieu.has(k)) parLieu.set(k, { lat: p.lat, lon: p.lon, n: 0, par: {}, jours: new Map(), dernier: p.jour });
+    const l = parLieu.get(k);
+    l.n++; l.par[p.auteur] = (l.par[p.auteur] || 0) + 1;
+    if (!l.jours.has(p.jour)) l.jours.set(p.jour, new Set());
+    l.jours.get(p.jour).add(p.auteur);
+    if (p.jour > l.dernier) l.dernier = p.jour;
+  }
+  return [...parLieu.values()].map((l) => ({
+    ...l,
+    ensemble: [...l.jours.values()].filter((qui) => duo.every((m) => qui.has(m.email))).length,
+    deux: duo.every((m) => l.par[m.email])
+  })).sort((x, y) => y.n - x.n);
+}
+
+let carteLeaflet = null;
 async function dessinerCarte() {
   if (!document.querySelector('link[data-leaflet]')) {
     const l = document.createElement('link'); l.rel = 'stylesheet'; l.dataset.leaflet = '1';
@@ -650,24 +711,61 @@ async function dessinerCarte() {
   }
   const mod = await import('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/+esm'); const L = mod.default?.map ? mod.default : mod;
   const el = document.getElementById('carte'); if (!el) return;
-  const carte = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false });
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+  if (carteLeaflet) { carteLeaflet.remove(); carteLeaflet = null; }
+  const carte = carteLeaflet = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false });
+  // Fond Esri « Light Gray Canvas » sans libellés : doux, peu de tracés, pas de noms de rues
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+    maxNativeZoom: 16, maxZoom: 18,
+    attribution: 'Fond © Esri — Esri, HERE, Garmin, © OpenStreetMap'
   }).addTo(carte);
-  const points = [];
-  for (const m of S.duo) {
-    const sesPhotos = S.photos.filter((p) => p.auteur === m.email && p.lat != null).sort((a, b) => (a.jour < b.jour ? -1 : 1));
-    const trace = sesPhotos.map((p) => [p.lat, p.lon]);
-    if (trace.length > 1) L.polyline(trace, { color: couleur(m), weight: 1.5, opacity: 0.4 }).addTo(carte);
-    for (const p of sesPhotos) {
-      points.push([p.lat, p.lon]);
-      L.circleMarker([p.lat, p.lon], { radius: 5, color: '#FFFFFF', weight: 1.5, fillColor: couleur(m), fillOpacity: 1 })
-        .bindPopup(`<b>${esc(m.prenom)}</b> · ${dateCourte(p.jour)}<br><a href="#/jour/${p.jour}">Voir ce jour</a>`)
-        .addTo(carte);
+
+  const mois = lireReglage('carte_mois', 'tout');
+  const visibles = S.photos.filter((p) => p.lat != null && (mois === 'tout' || p.jour.startsWith(mois)));
+  const liste = lieux(visibles, S.duo);
+
+  // trajets (en option)
+  if (lireReglage('trajets', '0') === '1') {
+    for (const m of S.duo) {
+      const trace = visibles.filter((p) => p.auteur === m.email).sort((x, y) => (x.jour < y.jour ? -1 : 1)).map((p) => [p.lat, p.lon]);
+      if (trace.length > 1) L.polyline(trace, { color: couleur(m), weight: 1.5, opacity: 0.45 }).addTo(carte);
     }
   }
-  if (points.length === 1) carte.setView(points[0], 13); else carte.fitBounds(points, { padding: [24, 24], maxZoom: 14 });
+  // cercles proportionnels (les plus gros dessous)
+  for (const l of liste) {
+    const d = Math.round(Math.min(46, 10 + 4 * Math.sqrt(l.n - 1))); // 1 photo = 10 px, ~25 photos = 30 px, 80+ = 46 px
+    const fond = l.deux ? fondDeux() : couleur(S.duo.find((m) => l.par[m.email]));
+    const icone = L.divIcon({ className: 'rond-lieu', iconSize: [d, d], iconAnchor: [d / 2, d / 2],
+      html: `<span style="width:${d}px;height:${d}px;background:${fond}"></span>` });
+    const detail = S.duo.filter((m) => l.par[m.email]).map((m) => `${esc(m.prenom)} ${l.par[m.email]}`).join(' · ');
+    L.marker([l.lat, l.lon], { icon: icone, zIndexOffset: -l.n, keyboard: true, title: `${l.n} photo${l.n > 1 ? 's' : ''}` })
+      .bindPopup(`<b>${l.n} photo${l.n > 1 ? 's' : ''}</b><br>${detail}${l.ensemble ? `<br>${l.ensemble} jour${l.ensemble > 1 ? 's' : ''} ici ensemble` : ''}<br><a href="#/jour/${l.dernier}">Voir le ${dateCourte(l.dernier)}</a>`)
+      .addTo(carte);
+  }
+  const pts = liste.map((l) => [l.lat, l.lon]);
+  if (!pts.length) carte.setView([46.6, 2.4], 5);
+  else if (pts.length === 1) carte.setView(pts[0], 13);
+  else carte.fitBounds(pts, { padding: [30, 30], maxZoom: 14 });
+
+  // chiffres sous la carte (sur toute l'année)
+  const tous = lieux(S.photos, S.duo);
+  const info = document.getElementById('carte-info');
+  if (info) {
+    if (!tous.length) info.textContent = '';
+    else {
+      const maison = [tous[0].lat, tous[0].lon];
+      const loin = tous.reduce((acc, l) => Math.max(acc, distanceKm(maison, [l.lat, l.lon])), 0);
+      const ensemble = tous.reduce((acc, l) => acc + l.ensemble, 0);
+      info.innerHTML = `<span><b>${tous.length}</b> lieu${tous.length > 1 ? 'x' : ''}</span><span><b>${loin < 1 ? '–' : Math.round(loin) + ' km'}</b> le plus loin</span><span><b>${ensemble}</b> jour${ensemble > 1 ? 's' : ''} au même endroit</span>`;
+    }
+  }
+}
+
+function controlesCarte() {
+  if (!S.photos.some((p) => p.lat != null && p.jour.startsWith(lireReglage('carte_mois', 'tout')))) ecrireReglage('carte_mois', 'tout');
+  const moisDispo = [...new Set(S.photos.filter((p) => p.lat != null).map((p) => p.jour.slice(0, 7)))].sort();
+  const actuel = lireReglage('carte_mois', 'tout');
+  const puce = (val, label) => `<button type="button" class="puce" data-carte-mois="${val}" aria-pressed="${actuel === val}">${label}</button>`;
+  return `<div class="puces" role="group" aria-label="Mois affiché sur la carte">${puce('tout', "Toute l'année")}${moisDispo.map((m) => puce(m, moisCourt(m + '-01'))).join('')}</div>`;
 }
 
 /* ---------- Rappel du soir (notifications) ---------- */
@@ -724,8 +822,41 @@ async function brancherReglages() {
     const p = await positionActuelle(15000);
     if (!p) { etatR.textContent = 'Localisation refusée ou indisponible (à autoriser dans les réglages du téléphone).'; return; }
     ecrireReglage('lieu', '1'); swL.setAttribute('aria-checked', 'true');
-    etatR.textContent = 'Le lieu sera enregistré pour tes prochaines photos prises dans l\'app.';
+    etatR.textContent = 'Le lieu sera enregistré pour tes prochaines photos (et pour les photos importées, si elles contiennent leur lieu).';
   };
+}
+
+/* ---------- Validation : le cœur bat une fois quand la photo est postée ---------- */
+function battement() {
+  const el = document.createElement('div');
+  el.className = 'battement';
+  el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = `<svg width="96" height="96" viewBox="0 0 24 24">${coeurDuo()}</svg><span>Postée</span>`;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 1400);
+}
+
+/* ---------- Paliers : 30, 100, 200, 365 jours à deux ---------- */
+const PALIERS = [30, 100, 200, 365];
+async function verifierPalier() {
+  const { deux } = stats();
+  const palier = [...PALIERS].reverse().find((p) => deux >= p);
+  if (!palier || lireReglage('palier_' + palier, '0') === '1' || document.querySelector('.feuille, .film')) return;
+  ecrireReglage('palier_' + palier, '1');
+  const recentes = [...S.photos].sort((a, b) => (a.jour < b.jour ? 1 : -1)).slice(0, 24);
+  const lien = await urlsSignees(recentes.map((p) => p.chemin));
+  const ecran = document.createElement('div');
+  ecran.className = 'film palier';
+  ecran.setAttribute('role', 'dialog'); ecran.setAttribute('aria-label', `${palier} jours à deux`);
+  const coeurs = Array.from({ length: 14 }, (_, i) => `<i class="pluie" style="left:${(i * 7.3 + 3) % 100}%;animation-delay:${(i % 7) * 0.35}s;animation-duration:${3 + (i % 4) * 0.6}s"><svg width="${14 + (i % 3) * 6}" viewBox="0 0 24 24" aria-hidden="true">${coeurDuo()}</svg></i>`).join('');
+  ecran.innerHTML = `${coeurs}
+    <span class="tampon">${tampon(aujourdhui())}</span>
+    <h1 class="h-jour" style="text-align:center">${palier}</h1>
+    <p class="sous" style="text-align:center;font-size:17px;margin-top:-12px">${palier === 365 ? 'jours à deux. Votre année est complète.' : 'jours à deux'}</p>
+    <div class="mosaique">${recentes.map((p) => `<img src="${esc(lien(p.chemin))}" alt="">`).join('')}</div>
+    <button class="btn" style="background:#1E1A1B;max-width:320px">Continuer</button>`;
+  document.body.appendChild(ecran);
+  ecran.querySelector('.btn').onclick = () => ecran.remove();
 }
 
 /* ---------- Navigation ---------- */
@@ -737,6 +868,7 @@ async function router() {
     else if (h.startsWith('#/recap')) ecranRecap();
     else await ecranAujourdhui();
     window.scrollTo(0, 0);
+    verifierPalier().catch(() => {});
   } catch (e) {
     app.innerHTML = `<p class="erreur">Oups : ${esc(e.message || e)}</p><button class="btn" style="background:#1E1A1B" onclick="location.reload()">Recharger</button>`;
   }
@@ -757,8 +889,10 @@ document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState === 'visible' && S.moi && !document.querySelector('.feuille, .film')) { await chargerTout().catch(() => {}); router(); }
 });
 
+const ecranDemarrage = () => `<div class="demarrage"><svg width="64" height="64" viewBox="0 0 24 24" aria-hidden="true">${coeurMoitie('#1F4D3A', '#8C1C32')}</svg><span>365 à deux</span></div>`;
+
 async function demarrer() {
-  app.innerHTML = '<p class="charge">Chargement…</p>';
+  if (!app.querySelector('.demarrage')) app.innerHTML = ecranDemarrage();
   const { data } = await sb.auth.getSession();
   S.session = data.session;
   if (!S.session) { ecranConnexion(); return; }

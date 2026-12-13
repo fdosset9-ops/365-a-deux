@@ -127,7 +127,7 @@ a.case { text-decoration: none; }
 .segment { display: inline-flex; padding: 3px; border-radius: 20px; background: var(--surface); border: 1px solid var(--trait); gap: 2px; }
 .segment button { border: 0; background: transparent; height: 34px; padding: 0 12px; border-radius: 17px; font-size: 12px; font-weight: 700; color: var(--texte-2); cursor: pointer; }
 .segment button[aria-pressed="true"] { background: var(--encre); color: #fff; }
-.carte { position: relative; z-index: 0; isolation: isolate; width: 100%; height: 300px; border-radius: 18px; overflow: hidden; background: var(--surface); border: 1px solid var(--trait); }
+.carte { position: relative; z-index: 0; isolation: isolate; width: 100%; height: 300px; border-radius: 18px; overflow: hidden; background: #E8E8E8; border: 1px solid var(--trait); }
 .carte .leaflet-popup-content { font-family: var(--corps); font-size: 13px; }
 .carte .leaflet-popup-content a { color: var(--encre); font-weight: 700; }
 .reglage { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 10px 0; border-top: 1px solid var(--trait); }
@@ -139,4 +139,51 @@ a.case { text-decoration: none; }
 .switch[aria-checked="true"] i { transform: translateX(20px); }
 .switch:disabled { opacity: .6; }
 
-.carte .leaflet-tile-pane { filter: grayscale(1) brightness(1.06) contrast(.88); }
+.carte .leaflet-tile-pane { filter: brightness(1.03); }
+.carte .leaflet-control-attribution { font-size: 9px; background: rgba(255,255,255,.7); }
+
+/* Mise à jour 3 : carte en cercles, polaroïd retourné, paliers, démarrage */
+.rond-lieu span { display: block; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(30,26,27,.25); box-sizing: border-box; }
+.puces { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+.puces::-webkit-scrollbar { display: none; }
+.puce { flex-shrink: 0; height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid var(--trait); background: #fff; font-size: 12px; font-weight: 700; color: var(--texte-2); cursor: pointer; text-transform: capitalize; }
+.puce[aria-pressed="true"] { background: var(--encre); border-color: var(--encre); color: #fff; }
+.carte-info { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; font-size: 12px; color: var(--texte-2); }
+.carte-info span { display: flex; flex-direction: column; gap: 2px; }
+.carte-info b { font-family: var(--titre); font-size: 17px; color: var(--encre); }
+
+.pola.g.revele { animation: retourner .8s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes retourner {
+  0%   { transform: perspective(900px) rotateY(90deg) rotate(-3deg) scale(.96); }
+  60%  { transform: perspective(900px) rotateY(-8deg) rotate(-3deg) scale(1.02); }
+  100% { transform: perspective(900px) rotateY(0) rotate(-3deg) scale(1); }
+}
+
+.palier { justify-content: center; overflow: hidden; }
+.palier .h-jour { font-size: 96px; }
+.mosaique { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; width: 100%; max-width: 360px; }
+.mosaique img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 3px; }
+.pluie { position: absolute; top: -40px; animation: tomber linear infinite; pointer-events: none; opacity: .85; }
+@keyframes tomber { to { transform: translateY(110dvh) rotate(25deg); } }
+
+.demarrage { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 14px; font-family: var(--titre); font-size: 18px; font-weight: 700; animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(1.06); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .pola.g.revele, .demarrage, .pluie { animation: none; }
+  .pluie { display: none; }
+}
+
+/* Validation : cœur qui bat une fois */
+.battement { position: fixed; inset: 0; z-index: 4000; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; font-family: var(--titre); font-weight: 700; font-size: 16px; color: var(--encre); animation: battement-fond 1.4s ease forwards; }
+.battement svg { filter: drop-shadow(0 8px 18px rgba(30,26,27,.18)); animation: battement-coeur 1.4s cubic-bezier(.3,1.4,.5,1) forwards; }
+@keyframes battement-coeur {
+  0%   { transform: scale(.2); opacity: 0; }
+  25%  { transform: scale(1.18); opacity: 1; }
+  40%  { transform: scale(.94); }
+  55%  { transform: scale(1.08); }
+  70%  { transform: scale(1); opacity: 1; }
+  100% { transform: scale(1); opacity: 0; }
+}
+@keyframes battement-fond { 0% { background: rgba(255,255,255,0); } 20%, 70% { background: rgba(255,255,255,.72); } 100% { background: rgba(255,255,255,0); } }
+@media (prefers-reduced-motion: reduce) { .battement svg { animation: none; } }

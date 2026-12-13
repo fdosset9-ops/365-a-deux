@@ -415,26 +415,37 @@ async function ecranJour(jour) {
 
 /* ---------- Écran : récap ---------- */
 let coeurCache = null;
+// Cœur géométrique : deux cercles + une pointe tangente (comme l'icône)
+export function dansCoeur(x, y, f, marge = 0) {
+  const R = 6.2 * f, cx1 = 7.1 * f, cx2 = 17.9 * f, cy = 7.4 * f, px = 12.5 * f, py = 21.5 * f;
+  if (Math.hypot(x - cx1, y - cy) <= R - marge || Math.hypot(x - cx2, y - cy) <= R - marge) return true;
+  // zone entre les deux centres et la pointe (bords à 45°, tangents aux cercles)
+  return y >= cy && y <= py && Math.abs(x - px) <= (py - y) - marge * 1.414
+    && x >= cx1 - (y - cy) && x <= cx2 + (y - cy);
+}
 export function grilleCoeur(n) {
   if (coeurCache?.n === n) return coeurCache.g;
-  // cherche la grille (et une légère marge) qui donne un cœur d'exactement n cases, ou juste au-dessus
   let meilleur = null;
-  for (let cols = 22; cols <= 34; cols++) {
+  // nombre de colonnes impair : le cœur reste symétrique avec un nombre de jours impair
+  for (let cols = 21; cols <= 35; cols += 2) {
     const f = cols / 25; const rows = Math.ceil(22 * f);
-    const R = 6.2 * f, cx1 = 7.1 * f, cx2 = 17.9 * f, cy = 7.4 * f, py = 21.5 * f, px = 12.5 * f;
-    for (let marge = 0; marge <= 1.5; marge += 0.02) {
+    for (let marge = 0; marge <= 1.5; marge += 0.01) {
       const dedans = [];
-      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-        const x = c + 0.5, y = r + 0.5;
-        const ok = Math.hypot(x - cx1, y - cy) <= R - marge || Math.hypot(x - cx2, y - cy) <= R - marge
-          || (y >= cy && y <= py - marge * 1.41 && Math.abs(x - px) <= (py - y) - marge * 1.41);
-        if (ok) dedans.push(r * cols + c);
-      }
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (dansCoeur(c + 0.5, r + 0.5, f, marge)) dedans.push(r * cols + c);
       if (dedans.length < n) break;
       if (!meilleur || dedans.length - n < meilleur.dedans.length - n) meilleur = { cols, rows, dedans };
       if (dedans.length === n) break;
     }
     if (meilleur && meilleur.dedans.length === n) break;
+  }
+  // s'il reste quelques points en trop, on les retire dans la colonne du milieu (creux du cœur) : la forme reste symétrique
+  if (meilleur && meilleur.cols % 2 === 1) {
+    const milieu = (meilleur.cols - 1) / 2;
+    let enTrop = meilleur.dedans.length - n;
+    for (let r = 0; r < meilleur.rows && enTrop > 0; r++) {
+      const cell = r * meilleur.cols + milieu; const k = meilleur.dedans.indexOf(cell);
+      if (k !== -1) { meilleur.dedans.splice(k, 1); enTrop--; }
+    }
   }
   coeurCache = { n, g: meilleur };
   return meilleur;
@@ -640,9 +651,9 @@ async function dessinerCarte() {
   const mod = await import('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/+esm'); const L = mod.default?.map ? mod.default : mod;
   const el = document.getElementById('carte'); if (!el) return;
   const carte = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false });
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-    maxZoom: 18, subdomains: 'abcd',
-    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>'
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
   }).addTo(carte);
   const points = [];
   for (const m of S.duo) {

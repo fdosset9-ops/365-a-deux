@@ -412,7 +412,7 @@ async function ecranJour(jour) {
       ${polaroid(S.autre, { photo: sienne, url: lien(sienne?.chemin), cache: jour === t && !mienne && !!S.autreAujourdhui, classe: 'a', vide: 'pas de photo' })}
       ${polaroid(S.moi, { photo: mienne, url: lien(mienne?.chemin), classe: 'b', vide: 'pas de photo' })}
     </div>
-    ${mienne ? `<div style="text-align:center;margin-top:-8px"><button class="btn-lien" data-legende="${mienne.id}">${mienne.legende ? 'Modifier ma légende' : 'Ajouter une légende'}</button></div>` : ''}
+    ${mienne ? `<div class="rangee" style="justify-content:center;gap:4px;margin-top:-8px"><button class="btn-lien" data-legende="${mienne.id}">${mienne.legende ? 'Modifier ma légende' : 'Ajouter une légende'}</button><button class="btn-lien" data-lieu="${mienne.id}">${mienne.lat != null ? 'Modifier le lieu' : 'Ajouter un lieu'}</button></div>` : ''}
     <div class="navjours">
       ${avant >= DATE_DEBUT ? `<a class="btn-contour" href="#/jour/${avant}" style="text-decoration:none;color:var(--encre)">${ic.gauche}${dateCourte(avant)}</a>` : '<span></span>'}
       ${apres <= t ? `<a class="btn-contour" href="#/jour/${apres}" style="text-decoration:none;color:var(--encre)">${dateCourte(apres)}${ic.droite}</a>` : '<span></span>'}
@@ -630,6 +630,64 @@ function editerLegende(id) {
   };
 }
 
+/* ---------- Ajouter ou corriger le lieu d'une photo ---------- */
+async function editerLieu(id) {
+  const photo = S.photos.find((p) => p.id === id && p.auteur === S.moi.email);
+  if (!photo) return;
+  const feuille = document.createElement('div');
+  feuille.className = 'feuille';
+  feuille.innerHTML = `<div class="panneau" role="dialog" aria-modal="true" aria-label="Lieu de la photo">
+    <div class="haut"><span class="tampon">${tampon(photo.jour)}</span><button type="button" class="fleche" id="annuler" aria-label="Annuler">${ic.croix}</button></div>
+    <h2 class="h-moyen" style="font-size:20px;margin:0">Où était prise cette photo ?</h2>
+    <p class="sous" style="font-size:13px">Touche la carte pour placer le point, ou utilise ta position actuelle.</p>
+    <div id="carte-lieu" class="carte" style="height:300px"></div>
+    <button type="button" class="btn-contour" id="ici" style="align-self:center">Utiliser ma position actuelle</button>
+    <button type="button" class="btn" id="ok" style="background:${couleur(S.moi)}" disabled>Enregistrer</button>
+    ${photo.lat != null ? '<button type="button" class="btn-lien" id="retirer">Retirer le lieu</button>' : ''}
+    <p class="erreur" id="err3"></p>
+  </div>`;
+  document.body.appendChild(feuille);
+  const err = feuille.querySelector('#err3'); const ok = feuille.querySelector('#ok');
+  feuille.querySelector('#annuler').onclick = () => feuille.remove();
+
+  let choix = photo.lat != null ? { lat: photo.lat, lon: photo.lon } : null;
+  let L, carte, repere;
+  try { L = await chargerLeaflet(); } catch { err.textContent = "La carte n'a pas pu se charger."; return; }
+  const depart = choix ? [choix.lat, choix.lon]
+    : (() => { const d = [...S.photos].filter((p) => p.lat != null).sort((a, b) => (a.jour < b.jour ? 1 : -1))[0]; return d ? [d.lat, d.lon] : null; })();
+  carte = L.map(feuille.querySelector('#carte-lieu'), { zoomControl: true, attributionControl: true });
+  fondCarte(L).addTo(carte);
+  carte.setView(depart || [46.6, 2.4], depart ? 14 : 5);
+  const icone = () => L.divIcon({ className: 'rond-lieu', iconSize: [22, 22], iconAnchor: [11, 11], html: `<span style="width:22px;height:22px;background:${couleur(S.moi)}"></span>` });
+  const placer = (lat, lon, centrer) => {
+    choix = { lat: Math.round(lat * 1000) / 1000, lon: Math.round(lon * 1000) / 1000 };
+    if (repere) repere.setLatLng([lat, lon]); else repere = L.marker([lat, lon], { icon: icone(), draggable: true }).addTo(carte);
+    repere.off('dragend').on('dragend', () => { const p = repere.getLatLng(); placer(p.lat, p.lng, false); });
+    if (centrer) carte.setView([lat, lon], 15);
+    ok.disabled = false; err.textContent = '';
+  };
+  if (choix) { placer(choix.lat, choix.lon, false); ok.disabled = true; }
+  carte.on('click', (e) => placer(e.latlng.lat, e.latlng.lng, false));
+  setTimeout(() => carte.invalidateSize(), 250);
+
+  feuille.querySelector('#ici').onclick = async () => {
+    err.textContent = 'Recherche de ta position…';
+    const p = await positionActuelle(15000);
+    if (!p) { err.textContent = 'Position introuvable (autorise la localisation dans les réglages du téléphone).'; return; }
+    placer(p.lat, p.lon, true);
+  };
+  const enregistrer = async (valeur) => {
+    ok.disabled = true; err.textContent = 'Enregistrement…';
+    const { error } = await sb.from('photos').update({ lat: valeur?.lat ?? null, lon: valeur?.lon ?? null }).eq('id', photo.id);
+    if (error) { ok.disabled = false; err.textContent = "Impossible d'enregistrer : " + error.message; return; }
+    photo.lat = valeur?.lat ?? null; photo.lon = valeur?.lon ?? null;
+    carte.remove(); feuille.remove(); router();
+  };
+  ok.onclick = () => choix && enregistrer(choix);
+  const retirer = feuille.querySelector('#retirer');
+  if (retirer) retirer.onclick = () => enregistrer(null);
+}
+
 /* ---------- La photo de l'autre arrive en direct ---------- */
 let empreinte = '';
 const calculerEmpreinte = () => S.photos.map((p) => p.id + (p.legende || '')).join('|') + '#' + (S.autreAujourdhui?.cree_le || '');
@@ -703,21 +761,26 @@ export function lieux(photos, duo) {
   })).sort((x, y) => y.n - x.n);
 }
 
-let carteLeaflet = null;
-async function dessinerCarte() {
+async function chargerLeaflet() {
   if (!document.querySelector('link[data-leaflet]')) {
     const l = document.createElement('link'); l.rel = 'stylesheet'; l.dataset.leaflet = '1';
     l.href = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'; document.head.appendChild(l);
   }
-  const mod = await import('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/+esm'); const L = mod.default?.map ? mod.default : mod;
+  const mod = await import('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/+esm');
+  return mod.default?.map ? mod.default : mod;
+}
+const fondCarte = (L) => L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+  maxNativeZoom: 16, maxZoom: 18, attribution: 'Fond © Esri — Esri, HERE, Garmin, © OpenStreetMap'
+});
+
+let carteLeaflet = null;
+async function dessinerCarte() {
+  const L = await chargerLeaflet();
   const el = document.getElementById('carte'); if (!el) return;
   if (carteLeaflet) { carteLeaflet.remove(); carteLeaflet = null; }
   const carte = carteLeaflet = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false });
   // Fond Esri « Light Gray Canvas » sans libellés : doux, peu de tracés, pas de noms de rues
-  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
-    maxNativeZoom: 16, maxZoom: 18,
-    attribution: 'Fond © Esri — Esri, HERE, Garmin, © OpenStreetMap'
-  }).addTo(carte);
+  fondCarte(L).addTo(carte);
 
   const mois = lireReglage('carte_mois', 'tout');
   const visibles = S.photos.filter((p) => p.lat != null && (mois === 'tout' || p.jour.startsWith(mois)));
@@ -877,6 +940,8 @@ async function router() {
 app.addEventListener('click', (e) => {
   const p = e.target.closest('[data-poster]');
   if (p) { choisir(p.dataset.poster, p.dataset.mode); return; }
+  const li = e.target.closest('[data-lieu]');
+  if (li) { editerLieu(li.dataset.lieu); return; }
   const lg = e.target.closest('[data-legende]');
   if (lg) { editerLegende(lg.dataset.legende); return; }
   const m = e.target.closest('[data-mois]');

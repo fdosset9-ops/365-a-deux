@@ -458,6 +458,16 @@ export function grilleCoeur(n) {
   return meilleur;
 }
 
+// Mélange « aléatoire » reproductible : la graine dépend de la date de début
+export function ordreMelange(liste, graineTexte) {
+  let h = 2166136261;
+  for (const ch of graineTexte) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+  const rnd = () => { h += 0x6D2B79F5; let t = h; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const a = [...liste];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+
 function stats() {
   const t = aujourdhui(); let deux = 0, record = 0, courant = 0;
   for (let j = DATE_DEBUT; j <= DATE_FIN && j <= t; j = ajouterJours(j, 1)) {
@@ -472,7 +482,8 @@ function ecranRecap() {
   const modePhotos = aDesCouleurs && lireReglage('couleurs', 'photos') === 'photos';
   const g = grilleCoeur(NB_JOURS);
   const taille = Math.floor(Math.min(342, (app.clientWidth || 390) - 48) / g.cols);
-  const jourDe = new Map(g.dedans.map((cell, i) => [cell, i]));
+  // ordre des jours mélangé, mais toujours le même (et identique sur vos deux téléphones)
+  const jourDe = new Map(ordreMelange(g.dedans, DATE_DEBUT).map((cell, i) => [cell, i]));
   let pts = '';
   for (let cell = 0; cell < g.cols * g.rows; cell++) {
     const i = jourDe.get(cell);

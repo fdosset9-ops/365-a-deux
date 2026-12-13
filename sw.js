@@ -1,5 +1,5 @@
 // Garde l'app disponible hors connexion (les photos, elles, viennent toujours de Supabase)
-const CACHE = '365-a-deux-v8';
+const CACHE = '365-a-deux-v9';
 const FICHIERS = ['./', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FICHIERS))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))); self.clients.claim(); });

@@ -42,11 +42,13 @@ const ic = {
   droite: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1E1A1B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>`,
   lecture: `<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.8v14.4a.8.8 0 0 0 1.2.7l11.6-7.2a.8.8 0 0 0 0-1.4L8.2 4.1a.8.8 0 0 0-1.2.7z" fill="#fff"/></svg>`,
   telecharger: (c) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></svg>`,
+  galerie: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1E1A1B" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="M4 17l5-4 3.5 3 3-2.5 5 4"/></svg>`,
+  tourner: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1E1A1B" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11a8 8 0 0 1 14-4.5L20 9M20 4v5h-5M20 13a8 8 0 0 1-14 4.5L4 15M4 20v-5h5"/></svg>`,
   croix: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#1E1A1B" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>`
 };
 
 /* ---------- État ---------- */
-const S = { session: null, moi: null, autre: null, duo: [], photos: [], parJour: new Map(), autreAujourdhui: null, mois: null, cible: null, fichier: null, enDirect: true, urls: new Map() };
+const S = { session: null, moi: null, autre: null, duo: [], photos: [], parJour: new Map(), autreAujourdhui: null, mois: null, cible: null, fichier: null, enDirect: true, urls: new Map(), tetes: {} };
 const configOk = !SUPABASE_URL.includes('XXXX') && !SUPABASE_ANON_KEY.startsWith('colle');
 const sb = configOk ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } }) : null;
 
@@ -56,7 +58,7 @@ const fondDeux = () => `linear-gradient(90deg, ${couleur(S.duo[0])} 50%, ${coule
 
 async function chargerTout() {
   const [ph, st] = await Promise.all([
-    sb.from('photos').select('id,auteur,jour,chemin,legende,en_direct,cree_le,couleur,lat,lon').order('jour'),
+    sb.from('photos').select('id,auteur,jour,chemin,legende,en_direct,cree_le,couleur,lat,lon').gte('jour', DATE_DEBUT).order('jour'),
     sb.rpc('qui_a_poste', { d: aujourdhui() })
   ]);
   if (ph.error) throw ph.error;
@@ -89,6 +91,28 @@ async function urlsSignees(chemins) {
   return (c) => S.urls.get(c)?.url || '';
 }
 
+/* ---------- Les têtes (stockage privé « tetes » : francois.png, jeanne.png) ---------- */
+const CACHE_TETES = '365-a-deux-tetes';
+async function chargerTetes() {
+  const boite = window.caches ? await caches.open(CACHE_TETES).catch(() => null) : null;
+  await Promise.all(S.duo.map(async (m) => {
+    try {
+      const f = m.prenom.normalize('NFD').replace(/[^a-z]/gi, '').toLowerCase() + '.png';
+      const cle = new URL(`tete/${aujourdhui()}/${f}`, location.href).href; // relue une fois par jour
+      const vu = boite && await boite.match(cle);
+      let b = vu && await vu.blob();
+      if (!b) {
+        const { data, error } = await sb.storage.from('tetes').download(f);
+        if (error) return;
+        b = data;
+        if (boite) { for (const q of await boite.keys()) if (q.url.endsWith('/' + f)) await boite.delete(q); await boite.put(cle, new Response(b)); }
+      }
+      S.tetes[m.email] = URL.createObjectURL(b);
+    } catch { /* pas de tête : l'app marche sans */ }
+  }));
+}
+const tete = (m, classe = '') => (S.tetes[m.email] ? `<img class="tete ${classe}" src="${S.tetes[m.email]}" alt="">` : '');
+
 /* ---------- Petits morceaux d'interface ---------- */
 function nav(actif) {
   const lien = (cle, href, label, icone) => actif === cle
@@ -111,7 +135,7 @@ function polaroid(m, { photo, url, cache, classe = '', vide = 'pas encore' }) {
   }
   const h = photo ? heure(photo.cree_le) : (cache && S.autreAujourdhui ? heure(S.autreAujourdhui.cree_le) : '--:--');
   return `<figure class="pola ${classe}" style="background:${couleur(m)};margin:0">
-    <div class="cadre">${dedans}</div>
+    <div class="cadre">${dedans}</div>${tete(m, 'collee' + (photo || cache ? '' : ' grise'))}
     <figcaption class="bande"><div class="l1"><span class="nom">${esc(m.prenom)}</span><span class="heure">${h}</span></div>${photo?.legende ? `<span class="leg">${esc(photo.legende)}</span>` : ''}</figcaption>
   </figure>`;
 }
@@ -210,7 +234,7 @@ async function ecranAujourdhui() {
     <div class="actions">
       ${mienne
         ? `<p class="poste-ok">Ta photo du jour est postée.</p>
-           <div class="rangee" style="justify-content:center;gap:4px"><button class="btn-lien" data-legende="${mienne.id}">${mienne.legende ? 'Modifier ma légende' : 'Ajouter une légende'}</button><button class="btn-lien" data-poster="${t}" data-mode="galerie">Remplacer ma photo</button></div>`
+           <div class="rangee" style="justify-content:center;gap:4px"><button class="btn-lien" data-legende="${mienne.id}">${mienne.legende ? 'Modifier ma légende' : 'Ajouter une légende'}</button><button class="btn-lien" data-poster="${t}" data-mode="camera">Remplacer ma photo</button></div>`
         : `<button class="btn" style="background:${couleur(S.moi)}" data-poster="${t}" data-mode="camera">${ic.photo('#FFFFFF')}Prendre ma photo</button>
            <button class="btn-lien" data-poster="${t}" data-mode="galerie">ou choisir dans la galerie</button>`}
       ${rattrapage ? `<button class="btn-lien" data-poster="${hier}" data-mode="galerie">Tu as oublié hier ? Rattraper le ${dateCourte(hier)}</button>` : ''}
@@ -222,9 +246,85 @@ async function ecranAujourdhui() {
 function choisir(jour, mode) {
   S.cible = jour;
   S.enDirect = mode === 'camera';
+  if (mode === 'camera' && Camera.possible()) { prendrePhoto(); return; }
   const input = mode === 'camera' ? inCamera : inGalerie;
   input.value = '';
   input.click();
+}
+
+// L'appareil photo de l'app : jamais de flash, et le selfie est enregistré comme dans un miroir
+const Camera = {
+  flux: null,
+  avant: lireReglage('camera', 'arriere') === 'avant',
+  possible: () => !!navigator.mediaDevices?.getUserMedia,
+  arreter() { this.flux?.getTracks().forEach((p) => p.stop()); this.flux = null; },
+  async allumer(video) {
+    this.arreter();
+    const f = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: this.avant ? 'user' : 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } } });
+    if (!video.isConnected) { f.getTracks().forEach((p) => p.stop()); return false; } // l'écran a été fermé entre-temps
+    this.flux = f; video.srcObject = f; video.classList.toggle('miroir', this.avant);
+    await video.play();
+    return true;
+  },
+  // Enregistre exactement ce que montre le cadre 3/4
+  prendre(video) {
+    const L = video.videoWidth, H = video.videoHeight, l = Math.min(L, H * 0.75), h = l / 0.75;
+    const c = document.createElement('canvas'); c.width = Math.round(l); c.height = Math.round(h);
+    const x = c.getContext('2d');
+    if (this.avant) { x.translate(c.width, 0); x.scale(-1, 1); }
+    x.drawImage(video, (L - l) / 2, (H - h) / 2, l, h, 0, 0, c.width, c.height);
+    return new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.95));
+  },
+  async retourner(blob) {
+    const i = new Image(); const u = URL.createObjectURL(blob); i.src = u; await i.decode();
+    const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight;
+    const x = c.getContext('2d'); x.translate(c.width, 0); x.scale(-1, 1); x.drawImage(i, 0, 0);
+    URL.revokeObjectURL(u);
+    return new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.9));
+  }
+};
+
+function prendrePhoto() {
+  const feuille = document.createElement('div');
+  feuille.className = 'feuille';
+  feuille.innerHTML = `<div class="panneau" role="dialog" aria-modal="true" aria-label="Prendre ma photo">
+    <div class="haut"><span class="tampon">${tampon(S.cible)}</span><button class="fleche" id="cam-fermer" aria-label="Annuler">${ic.croix}</button></div>
+    <div class="viseur" style="--moi:${couleur(S.moi)}"><video playsinline muted autoplay></video><p role="status">J'allume l'appareil photo…</p></div>
+    <div class="commandes" style="--moi:${couleur(S.moi)}">
+      <button class="outil" id="cam-galerie">${ic.galerie}Galerie</button>
+      <button class="declencheur" id="cam-photo" aria-label="Prendre la photo" disabled></button>
+      <button class="outil" id="cam-tourner" disabled>${ic.tourner}<span></span></button>
+    </div>
+  </div>`;
+  document.body.appendChild(feuille);
+  const viseur = feuille.querySelector('.viseur'), video = feuille.querySelector('video'), texte = viseur.querySelector('p');
+  const photo = feuille.querySelector('#cam-photo'), tourner = feuille.querySelector('#cam-tourner');
+  const viser = async () => {
+    viseur.classList.remove('pret'); photo.disabled = tourner.disabled = true;
+    tourner.querySelector('span').textContent = Camera.avant ? 'Arrière' : 'Selfie';
+    try {
+      if (await Camera.allumer(video)) { viseur.classList.add('pret'); photo.disabled = tourner.disabled = false; }
+    } catch (e) {
+      if (!feuille.isConnected) return;
+      tourner.disabled = false;
+      texte.textContent = e.name === 'NotAllowedError'
+        ? "L'appareil photo n'est pas autorisé. Autorise-le dans les réglages du téléphone, ou choisis une photo dans la galerie."
+        : "L'appareil photo ne répond pas. Choisis une photo dans la galerie.";
+    }
+  };
+  const visibilite = () => { if (document.hidden) Camera.arreter(); else viser(); }; // la caméra s'éteint quand on quitte l'app
+  document.addEventListener('visibilitychange', visibilite);
+  const fermer = () => { document.removeEventListener('visibilitychange', visibilite); Camera.arreter(); feuille.remove(); };
+  feuille.querySelector('#cam-fermer').onclick = fermer;
+  feuille.querySelector('#cam-galerie').onclick = () => { fermer(); choisir(S.cible, 'galerie'); };
+  tourner.onclick = () => { Camera.avant = !Camera.avant; ecrireReglage('camera', Camera.avant ? 'avant' : 'arriere'); viser(); };
+  photo.onclick = async () => {
+    photo.disabled = true;
+    const blob = await Camera.prendre(video);
+    if (!feuille.isConnected) return;
+    fermer(); apercu(blob);
+  };
+  viser();
 }
 
 async function compresser(file) {
@@ -283,18 +383,27 @@ async function apercu(file) {
   const lieuPromesse = !lieuActif() ? Promise.resolve(null) : S.enDirect ? positionActuelle() : lieuDansPhoto(file);
   let blob, couleurPhoto;
   try { ({ blob, couleur: couleurPhoto } = await compresser(file)); } catch { feuille.remove(); alert("Cette photo n'a pas pu être lue. Essaie avec une autre."); return; }
-  const url = URL.createObjectURL(blob);
+  let url = URL.createObjectURL(blob);
   const jour = S.cible;
   feuille.querySelector('.panneau').innerHTML = `
     <div class="haut"><span class="tampon">${tampon(jour)}${jour !== aujourdhui() ? ' · rattrapage' : ''}</span><button class="fleche" id="annuler" aria-label="Annuler">${ic.croix}</button></div>
     <img class="apercu" src="${url}" alt="Aperçu de ta photo">
+    <div class="rangee" style="justify-content:center;gap:4px;margin:-8px 0">${S.enDirect ? '<button class="btn-lien" id="reprendre">Reprendre</button>' : ''}<button class="btn-lien" id="miroir">Effet miroir</button></div>
     <label for="leg">Une légende ? (facultatif)</label>
     <input id="leg" class="champ" maxlength="80" placeholder="Quelques mots…">
     <button class="btn" id="go" style="background:${couleur(S.moi)}">Poster</button>
     <p class="erreur" id="err"></p>`;
   feuille.querySelector('#annuler').onclick = () => { URL.revokeObjectURL(url); feuille.remove(); };
+  const reprendre = feuille.querySelector('#reprendre');
+  if (reprendre) reprendre.onclick = () => { URL.revokeObjectURL(url); feuille.remove(); choisir(jour, 'camera'); };
+  const miroir = feuille.querySelector('#miroir');
+  miroir.onclick = async () => {
+    miroir.disabled = true;
+    try { blob = await Camera.retourner(blob); URL.revokeObjectURL(url); url = URL.createObjectURL(blob); feuille.querySelector('.apercu').src = url; } catch { /* on garde la photo telle quelle */ }
+    miroir.disabled = false;
+  };
   feuille.querySelector('#go').onclick = async (e) => {
-    const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Envoi…';
+    const btn = e.currentTarget; btn.disabled = miroir.disabled = true; btn.textContent = 'Envoi…';
     try {
       const lieu = await lieuPromesse;
       await poster(jour, blob, feuille.querySelector('#leg').value.trim(), { couleur: couleurPhoto, lieu });
@@ -303,7 +412,7 @@ async function apercu(file) {
       battement();
       await chargerTout(); router();
     } catch (err) {
-      btn.disabled = false; btn.textContent = 'Réessayer';
+      btn.disabled = miroir.disabled = false; btn.textContent = 'Réessayer';
       feuille.querySelector('#err').textContent = "L'envoi a échoué : " + (err.message || err);
     }
   };
@@ -374,8 +483,8 @@ function ecranCalendrier() {
     </div>
     <div class="stats">
       <div><b>${deux}</b><span>à deux</span></div>
-      <div><b style="color:${couleur(S.duo[0])}">${S.duo[0] === S.moi ? nMoi : nAutre}</b><span>${esc(S.duo[0].prenom)}</span></div>
-      <div><b style="color:${couleur(S.duo[1])}">${S.duo[1] === S.moi ? nMoi : nAutre}</b><span>${esc(S.duo[1].prenom)}</span></div>
+      <div><b style="color:${couleur(S.duo[0])}">${S.duo[0] === S.moi ? nMoi : nAutre}</b><span>${esc(S.duo[0].prenom)}</span>${tete(S.duo[0], 'compteur')}</div>
+      <div><b style="color:${couleur(S.duo[1])}">${S.duo[1] === S.moi ? nMoi : nAutre}</b><span>${esc(S.duo[1].prenom)}</span>${tete(S.duo[1], 'compteur')}</div>
     </div>
     <div class="pile" style="gap:8px">
       <div class="semaine"><span>L</span><span>M</span><span>M</span><span>J</span><span>V</span><span>S</span><span>D</span></div>
@@ -510,6 +619,7 @@ function ecranRecap() {
     <div class="pile">
       <span class="tampon" style="font-size:12px">${tampon(DATE_DEBUT)} — ${tampon(DATE_FIN)}</span>
       <h1 class="h-moyen" style="font-size:28px">${esc(S.duo[0].prenom)} &amp; ${esc(S.duo[1].prenom)}, notre année</h1>
+      ${Object.keys(S.tetes).length ? `<div class="tetes-duo">${tete(S.duo[0])}${tete(S.duo[1])}</div>` : ''}
     </div>
     <div class="pile" style="align-items:center;gap:8px">
       <div class="coeur" style="grid-template-columns:repeat(${g.cols}, ${taille}px)">${pts}</div>
@@ -559,7 +669,7 @@ function ecranRecap() {
   if (document.getElementById('carte')) dessinerCarte().catch(() => { document.getElementById('carte').innerHTML = '<p class="note" style="padding:20px">La carte n\'a pas pu se charger.</p>'; });
   document.getElementById('film').onclick = film;
   document.getElementById('zip').onclick = toutTelecharger;
-  document.getElementById('deco').onclick = async () => { await sb.auth.signOut(); location.hash = '#/'; location.reload(); };
+  document.getElementById('deco').onclick = async () => { await sb.auth.signOut(); if (window.caches) await caches.delete(CACHE_TETES); location.hash = '#/'; location.reload(); };
 }
 
 async function film() {
@@ -701,7 +811,7 @@ async function editerLieu(id) {
 
 /* ---------- La photo de l'autre arrive en direct ---------- */
 let empreinte = '';
-const calculerEmpreinte = () => S.photos.map((p) => p.id + (p.legende || '')).join('|') + '#' + (S.autreAujourdhui?.cree_le || '');
+const calculerEmpreinte = () => S.photos.map((p) => p.id + (p.legende || '')).join('|') + '#' + (S.autreAujourdhui?.cree_le || '') + aujourdhui();
 setInterval(async () => {
   if (!S.moi || document.visibilityState !== 'visible' || document.querySelector('.feuille, .film')) return;
   const h = location.hash || '#/';
@@ -1007,7 +1117,8 @@ async function demarrer() {
   }
   S.duo = membres;
   S.autre = membres.find((m) => m !== S.moi);
-  await chargerTout();
+  // les têtes ne doivent jamais bloquer l'ouverture : 3 s maximum
+  await Promise.all([chargerTout(), Promise.race([chargerTetes().catch(() => {}), new Promise((ok) => setTimeout(ok, 3000))])]);
   empreinte = calculerEmpreinte();
   router();
 }

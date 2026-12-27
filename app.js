@@ -1,7 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import * as CFG from './config.js';
 const { SUPABASE_URL, SUPABASE_ANON_KEY, DATE_DEBUT, NB_JOURS } = CFG;
-const VAPID_PUBLIC = CFG.VAPID_PUBLIC || '';
+const VERSION = '4'; // à changer en même temps que version.json : les téléphones se mettent à jour tout seuls
 
 const app = document.getElementById('app');
 const inCamera = document.getElementById('in-camera');
@@ -198,6 +198,16 @@ function ecranConnexion(msg = '') {
   };
 }
 
+// Accueil : le récap du mois passé (du 1er au 5), sinon pousser à activer les notifs
+let abonne = null; // null = on ne sait pas encore
+function invite(t) {
+  const passe = moisSuivant(moisDe(t), -1);
+  if (Number(t.slice(8)) <= 5 && S.photos.some((p) => p.jour.startsWith(passe.slice(0, 7)))) return `<button class="btn-lien" data-recap-mois="${passe}">Le récap de ${nomMois(passe).toLowerCase()} est prêt</button>`;
+  if (abonne && notif && !posteur(t, S.moi)) return `<button class="btn-lien" data-notifs>${notif.rappel ? 'Rappel à ' + heureDite(notif.rappel) + (notif.rappel2 ? ', puis ' + heureDite(notif.rappel2) : '') : 'Aucun rappel : en choisir un'}</button>`;
+  if (abonne === false && notifsPossibles() && lireReglage('notifs', '') !== 'non') return '<button class="btn-lien" data-notifs>Active les notifs pour avoir le rappel du soir</button>';
+  return '';
+}
+
 /* ---------- Écran : aujourd'hui ---------- */
 async function ecranAujourdhui() {
   const t = aujourdhui();
@@ -237,6 +247,8 @@ async function ecranAujourdhui() {
            <div class="rangee" style="justify-content:center;gap:4px"><button class="btn-lien" data-legende="${mienne.id}">${mienne.legende ? 'Modifier ma légende' : 'Ajouter une légende'}</button><button class="btn-lien" data-poster="${t}" data-mode="camera">Remplacer ma photo</button></div>`
         : `<button class="btn" style="background:${couleur(S.moi)}" data-poster="${t}" data-mode="camera">${ic.photo('#FFFFFF')}Prendre ma photo</button>
            <button class="btn-lien" data-poster="${t}" data-mode="galerie">ou choisir dans la galerie</button>`}
+      ${notif && !sienne && !S.autreAujourdhui ? (notif.relance ? `<p class="note">Relance envoyée à ${esc(S.autre.prenom)}</p>` : `<button class="btn-lien" data-relancer>Relancer ${esc(S.autre.prenom)}</button>`) : ''}
+      ${invite(t)}
       ${rattrapage ? `<button class="btn-lien" data-poster="${hier}" data-mode="galerie">Tu as oublié hier ? Rattraper le ${dateCourte(hier)}</button>` : ''}
     </div>
     ${nav('auj')}`;
@@ -585,7 +597,132 @@ function stats() {
   return { deux, record, photos: S.photos.length };
 }
 
+let volet = 'annee', versReglages = false;
+const onglets = () => `<div class="segment large" role="group" aria-label="Partie du récap">${[['mois', 'Mois'], ['annee', 'Année'], ['stats', 'Stats']].map(([k, n]) => `<button type="button" data-volet="${k}" aria-pressed="${volet === k}">${n}</button>`).join('')}</div>`;
+const nf = (n) => n.toLocaleString('fr-FR'), nf1 = (n) => n.toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const mot = (n, m) => (n > 1 ? m + 's' : m);
+const tuile = (n, label, m) => `<div><b${m ? ` style="color:${couleur(m)}"` : ''}>${n}</b><span>${label}</span></div>`;
+const bloc = (titre, sous, dedans) => `<section class="bloc"><b class="titre">${titre}</b>${sous ? `<span class="note2">${sous}</span>` : ''}${dedans}</section>`;
+const barre = (m, part, texte, petit) => `<div class="barre"><span>${esc(m.prenom)}</span><div><i style="width:${Math.min(100, Math.max(0, part * 100))}%;background:${couleur(m)}"></i></div><span>${texte}${petit ? `<small>${petit}</small>` : ''}</span></div>`;
+const colonnes = (v, noms, lib, titre) => { const m = Math.max(...v, 0.0001), long = v.length > 13; return `<div class="cols" style="grid-template-columns:repeat(${v.length},minmax(0,1fr))" role="img" aria-label="${esc(titre + ' : ' + v.map((x, i) => noms[i] + ' ' + lib(x)).join(', '))}">${v.map((x, i) => `<div title="${esc(noms[i] + ' : ' + lib(x))}"><small>${x && (!long || x === m) ? lib(x) : ''}</small><b style="height:${x / m * 76}px"></b><i>${long ? (i % 6 ? '' : i + ' h') : noms[i][0].toUpperCase()}</i></div>`).join('')}</div>`; };
+const minutes = (p) => { const [h, m] = heure(p.cree_le).split(':').map(Number); return h * 60 + m; };
+const aLHeure = (p) => fmtParis.format(new Date(p.cree_le)) === p.jour; // une photo rattrapée le lendemain ne compte pas dans les heures
+const hm = (x) => `${Math.floor(x / 60)} h ${String(Math.round(x) % 60).padStart(2, '0')}`;
+const moyenne = (l) => l.reduce((a, b) => a + b, 0) / l.length;
+
+// Tout ce qu'on compte entre deux dates
+function compter(a, z) {
+  const t = aujourdhui(), l = S.photos.filter((p) => p.jour >= a && p.jour <= z), fin = z < t ? z : t;
+  let deux = 0, courant = 0, record = 0, jours = 0; const rec = {}, cour = {}, premier = {}, ecarts = [];
+  for (const m of S.duo) rec[m.email] = cour[m.email] = premier[m.email] = 0;
+  for (let j = a; j <= fin; j = ajouterJours(j, 1)) {
+    jours++;
+    if (etat(j).deux) { deux++; record = Math.max(record, ++courant); } else if (j !== t) courant = 0;
+    for (const m of S.duo) { const oui = m === S.moi ? etat(j).moi : etat(j).autre; if (oui) rec[m.email] = Math.max(rec[m.email], ++cour[m.email]); else if (j !== t) cour[m.email] = 0; }
+    const [p, q] = S.duo.map((m) => posteur(j, m));
+    if (p && q && aLHeure(p) && aLHeure(q)) { ecarts.push(Math.abs(minutes(p) - minutes(q))); if (p.cree_le !== q.cree_le) premier[(p.cree_le < q.cree_le ? p : q).auteur]++; }
+  }
+  return { l, jours, deux, record, courant, rec, premier, ecarts, par: (m) => l.filter((p) => p.auteur === m.email) };
+}
+
+/* ---------- Récap : le mois ---------- */
+const enPaire = (j) => S.duo.map((m) => posteur(j, m)).filter(Boolean);
+// 9 jours répartis sur le mois, ceux à deux en priorité
+function joursChoisis(mois, max = 9) {
+  const tous = [...S.parJour.keys()].filter((j) => j.startsWith(mois)).sort(), deux = tous.filter((j) => enPaire(j).length === 2);
+  const etaler = (l, n) => (l.length <= n ? l : Array.from({ length: n }, (_, i) => l[Math.round(i * (l.length - 1) / (n - 1 || 1))]));
+  const a = etaler(deux, max);
+  return [...a, ...etaler(tous.filter((j) => !deux.includes(j)), max - a.length)].slice(0, max).sort();
+}
+function ecranMois() {
+  const t = aujourdhui(), borne = t > DATE_FIN ? DATE_FIN : t < DATE_DEBUT ? DATE_DEBUT : t, dernier = moisDe(borne), premier = moisDe(DATE_DEBUT);
+  if (!S.moisRecap || S.moisRecap > dernier || S.moisRecap < premier) S.moisRecap = dernier;
+  const m = S.moisRecap, cle = m.slice(0, 7), finMois = ajouterJours(moisSuivant(m, 1), -1), a = m < DATE_DEBUT ? DATE_DEBUT : m, z = finMois > DATE_FIN ? DATE_FIN : finMois;
+  const c = compter(a, z), choix = joursChoisis(cle), carte = statsCarte(c.l, S.duo), teintes = c.l.filter((p) => p.couleur);
+  app.className = '';
+  app.innerHTML = `<h1 class="h-moyen" style="font-size:28px">Notre mois</h1>${onglets()}
+    <div class="haut"><button class="fleche" data-mois-recap="${moisSuivant(m, -1)}" aria-label="Mois précédent" ${m <= premier ? 'disabled' : ''}>${ic.gauche}</button>
+      <div style="text-align:center"><h2 class="h-moyen" style="margin:0;font-family:var(--titre)">${nomMois(m)}</h2><span class="tampon">${m.slice(0, 4)}${m === dernier && t <= z ? ', en cours' : ''}</span></div>
+      <button class="fleche" data-mois-recap="${moisSuivant(m, 1)}" aria-label="Mois suivant" ${m >= dernier ? 'disabled' : ''}>${ic.droite}</button></div>
+    ${!c.l.length ? '<p class="sous">Pas encore de photo ce mois-ci.</p>' : `
+    <div class="paires ${choix.length < 4 ? 'peu' : ''}">${choix.map((j) => `<a href="#/jour/${j}" aria-label="${esc(dateLongue(j))}">${S.duo.map((q) => { const p = posteur(j, q); return `<span style="background:${couleur(q)}">${p ? `<img data-chemin="${esc(p.chemin)}" alt="Photo de ${esc(q.prenom)}">` : ''}</span>`; }).join('')}<i>${Number(j.slice(8))}</i></a>`).join('')}</div>
+    <div class="rangee"><button class="btn" id="film-mois" style="background:${couleur(S.duo[0])};flex:1">${ic.lecture}Le film</button><button class="btn" id="affiche" style="background:#fff;color:var(--encre);border:1.5px solid var(--encre);flex:1">L'affiche</button></div>
+    <div class="stats">${tuile(c.deux, c.deux > 1 ? 'jours à deux' : 'jour à deux')}${tuile(c.record, 'meilleure série')}${tuile(c.l.length, mot(c.l.length, 'photo'))}</div>
+    ${bloc('Qui a posté', `Jours postés sur ${c.jours}`, S.duo.map((q) => barre(q, c.par(q).length / c.jours, c.par(q).length)).join(''))}
+    ${teintes.length ? bloc('Les couleurs du mois', 'Une bande par photo, dans l\'ordre', `<div class="bandes" role="img" aria-label="Couleurs dominantes des photos du mois">${teintes.map((p) => `<i style="background:${esc(p.couleur)}"></i>`).join('')}</div>`) : ''}
+    ${carte.lieux ? `<div class="stats" style="grid-template-columns:repeat(2,minmax(0,1fr))">${tuile(carte.lieux, mot(carte.lieux, 'lieu').replace('lieus', 'lieux') + ' en photo')}${tuile(carte.ensemble, carte.ensemble > 1 ? 'jours au même endroit' : 'jour au même endroit')}</div>` : ''}`}
+    ${nav('recap')}`;
+  remplirPhotos();
+  const f = document.getElementById('film-mois'); if (f) f.onclick = () => film(cle);
+  const af = document.getElementById('affiche'); if (af) af.onclick = () => faireAffiche(m, choix, c);
+}
+async function remplirPhotos() {
+  const imgs = [...app.querySelectorAll('[data-chemin]')]; if (!imgs.length) return;
+  const lien = await urlsSignees(imgs.map((i) => i.dataset.chemin));
+  for (const i of imgs) { const u = lien(i.dataset.chemin); if (u) i.src = u; }
+}
+
+// L'affiche du mois : vos photos côte à côte et les chiffres, à garder ou à envoyer
+async function faireAffiche(m, choix, c) {
+  const feuille = document.createElement('div'); feuille.className = 'feuille';
+  feuille.innerHTML = `<div class="panneau" role="dialog" aria-modal="true" aria-label="L'affiche du mois"><div class="haut"><b style="font-family:var(--titre)">L'affiche du mois</b><button class="fleche" id="fermer-af" aria-label="Fermer">${ic.croix}</button></div><div id="af"><p class="charge">Je colle vos photos…</p></div></div>`;
+  document.body.appendChild(feuille); let u = null;
+  feuille.querySelector('#fermer-af').onclick = () => { if (u) URL.revokeObjectURL(u); feuille.remove(); };
+  try {
+    await Promise.all(['700 64px Unbounded', '600 30px Manrope'].map((x) => document.fonts.load(x).catch(() => {})));
+    const n = choix.length >= 9 ? 3 : choix.length >= 4 ? 2 : 1, jours = joursChoisis(m.slice(0, 7), n * n);
+    const lien = await urlsSignees(jours.flatMap((j) => enPaire(j).map((p) => p.chemin)));
+    const k = document.createElement('canvas'); k.width = 1080; k.height = 1350; const x = k.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, 1080, 1350); x.fillStyle = '#1E1A1B'; x.font = '700 84px Unbounded, sans-serif'; x.fillText(nomMois(m), 60, 134, 800);
+    x.fillStyle = '#5E5558'; x.font = '600 32px Manrope, sans-serif'; x.fillText(`${S.duo[0].prenom} & ${S.duo[1].prenom}, ${m.slice(0, 4)}`, 63, 188);
+    x.save(); x.translate(895, 62); x.scale(5.4, 5.4); x.fillStyle = couleur(S.duo[0]); x.fill(new Path2D('M12 20.6 3.7 12.3a5 5 0 0 1 7.07-7.07L12 6.46z')); x.fillStyle = couleur(S.duo[1]); x.fill(new Path2D('M12 20.6V6.46l1.23-1.23a5 5 0 0 1 7.07 7.07z')); x.restore();
+    const e = 20, w = (960 - e * (n - 1)) / n, h = (900 - e * (n - 1)) / n;
+    let ratees = 0;
+    await Promise.all(jours.flatMap((j, i) => S.duo.map(async (q, d) => {
+      const X = 60 + (i % n) * (w + e) + d * w / 2, Y = 236 + Math.floor(i / n) * (h + e), b = 8, iw = w / 2 - 2 * b, ih = h - 2 * b;
+      x.fillStyle = couleur(q); x.fillRect(X, Y, w / 2, h);
+      const p = posteur(j, q); if (!p) return;
+      try {
+        const im = new Image(), v = URL.createObjectURL(await (await fetch(lien(p.chemin))).blob()); im.src = v; await im.decode();
+        const r = im.naturalWidth / im.naturalHeight, sw = r > iw / ih ? im.naturalHeight * iw / ih : im.naturalWidth, sh = r > iw / ih ? im.naturalHeight : im.naturalWidth * ih / iw;
+        x.drawImage(im, (im.naturalWidth - sw) / 2, (im.naturalHeight - sh) / 2, sw, sh, X + b, Y + b, iw, ih); URL.revokeObjectURL(v);
+      } catch { ratees++; }
+    })));
+    [[c.deux, c.deux > 1 ? 'jours à deux' : 'jour à deux'], [c.record, 'meilleure série'], [c.l.length, mot(c.l.length, 'photo')]].forEach(([a, b], i) => { x.fillStyle = '#1E1A1B'; x.font = '700 58px Unbounded, sans-serif'; x.fillText(String(a), 63 + i * 330, 1234); x.fillStyle = '#5E5558'; x.font = '600 30px Manrope, sans-serif'; x.fillText(b, 63 + i * 330, 1284, 300); });
+    const blob = await new Promise((ok) => k.toBlob(ok, 'image/jpeg', 0.9)); if (!feuille.isConnected) return;
+    const fichier = new File([blob], `365-a-deux-${m.slice(0, 7)}.jpg`, { type: 'image/jpeg' }); u = URL.createObjectURL(blob);
+    const partage = navigator.canShare?.({ files: [fichier] });
+    feuille.querySelector('#af').innerHTML = `<img src="${u}" alt="Affiche du mois avec vos photos" style="width:100%;max-height:62dvh;object-fit:contain;display:block;margin-bottom:14px">${ratees ? '<p class="note">Une photo ou plus n\'a pas pu se charger. Ferme et recommence.</p>' : ''}${partage ? '<button class="btn" id="envoyer" style="background:#1E1A1B">Envoyer ou enregistrer</button>' : `<a class="btn" style="background:#1E1A1B;text-decoration:none" href="${u}" download="${fichier.name}">Enregistrer</a>`}`;
+    const env = feuille.querySelector('#envoyer'); if (env) env.onclick = () => navigator.share({ files: [fichier] }).catch(() => {});
+  } catch (err) { const z = feuille.querySelector('#af'); if (z) z.innerHTML = `<p class="erreur">L'affiche n'a pas pu se faire : ${esc(err.message || err)}</p>`; }
+}
+
+/* ---------- Récap : les stats ---------- */
+function ecranStats() {
+  const c = compter(DATE_DEBUT, DATE_FIN), J = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+  app.className = '';
+  if (!c.l.length) { app.innerHTML = `<h1 class="h-moyen" style="font-size:28px">En chiffres</h1>${onglets()}<p class="sous">Les stats démarrent avec votre première photo.</p>${nav('recap')}`; return; }
+  const lesMois = []; for (let m = moisDe(DATE_DEBUT); m <= moisDe(DATE_FIN); m = moisSuivant(m, 1)) lesMois.push(m);
+  const parMois = lesMois.map((m) => c.l.filter((p) => p.jour.startsWith(m.slice(0, 7))).length), sem = Array(7).fill(0), nsem = Array(7).fill(0), heures = Array(24).fill(0), k = (j) => (versDate(j).getUTCDay() + 6) % 7;
+  for (let i = 0; i < c.jours; i++) nsem[k(ajouterJours(DATE_DEBUT, i))]++;
+  for (const p of c.l) { sem[k(p.jour)]++; if (aLHeure(p)) heures[Math.floor(minutes(p) / 60)]++; }
+  const moy = sem.map((x, i) => (nsem[i] ? x / nsem[i] : 0)), top = moy.indexOf(Math.max(...moy)), pointe = heures.indexOf(Math.max(...heures));
+  const h = S.duo.map((m) => c.par(m).filter(aLHeure).map(minutes)), nPremier = S.duo.reduce((a, m) => a + c.premier[m.email], 0), directs = c.l.filter((p) => p.en_direct).length;
+  app.innerHTML = `<h1 class="h-moyen" style="font-size:28px">En chiffres</h1>${onglets()}
+    <div class="stats" style="row-gap:16px">${tuile(nf(c.l.length), mot(c.l.length, 'photo'))}${tuile(c.deux, c.deux > 1 ? 'jours à deux' : 'jour à deux')}${tuile(Math.round(c.deux / c.jours * 100) + ' %', 'des jours à deux')}${tuile(serie(aujourdhui() > DATE_FIN ? DATE_FIN : aujourdhui()), 'série en cours')}${tuile(c.record, 'série record')}${tuile(directs, directs > 1 ? 'prises en direct' : 'prise en direct')}</div>
+    ${bloc('Qui poste le plus', `Jours postés sur ${c.jours}, et plus longue série`, S.duo.map((m) => barre(m, c.par(m).length / c.jours, c.par(m).length, 'série ' + c.rec[m.email])).join(''))}
+    ${nPremier ? bloc('Qui dégaine en premier', `Sur vos ${nPremier} ${mot(nPremier, 'jour')} à deux`, S.duo.map((m) => barre(m, c.premier[m.email] / nPremier, c.premier[m.email] + ' fois')).join('') + `<p class="note2" style="margin:8px 0 0">En moyenne, ${hm(moyenne(c.ecarts))} entre vos deux photos.</p>`) : ''}
+    ${h.some((x) => x.length) ? bloc('Votre heure moyenne', '', `<div class="deux">${S.duo.map((m, i) => `<div><b style="color:${couleur(m)}">${h[i].length ? hm(moyenne(h[i])) : '–'}</b><span>${esc(m.prenom)}</span></div>`).join('')}</div>`) : ''}
+    ${bloc('Photos par mois', '', colonnes(parMois, lesMois.map(nomMois), nf, 'Photos par mois'))}
+    ${bloc(c.jours >= 7 ? `${J[top]}, votre meilleur jour` : 'Selon le jour', 'Photos en moyenne, à vous deux', colonnes(moy, J, nf1, 'Photos en moyenne'))}
+    ${Math.max(...heures) ? bloc(`Heure de pointe : ${pointe} h`, 'Photos selon l\'heure', colonnes(heures, heures.map((_, i) => i + ' h'), nf, "Photos selon l'heure")) : ''}
+    ${nav('recap')}`;
+}
+
 function ecranRecap() {
+  if (carteLeaflet && volet !== 'annee') { carteLeaflet.remove(); carteLeaflet = null; }
+  if (volet === 'mois') return ecranMois();
+  if (volet === 'stats') return ecranStats();
   const t = aujourdhui();
   const aDesCouleurs = S.photos.some((p) => p.couleur);
   const modePhotos = aDesCouleurs && lireReglage('couleurs', 'photos') === 'photos';
@@ -615,7 +752,7 @@ function ecranRecap() {
   }
   const s = stats();
   app.className = '';
-  app.innerHTML = `
+  app.innerHTML = `${onglets()}
     <div class="pile">
       <span class="tampon" style="font-size:12px">${tampon(DATE_DEBUT)} — ${tampon(DATE_FIN)}</span>
       <h1 class="h-moyen" style="font-size:28px">${esc(S.duo[0].prenom)} &amp; ${esc(S.duo[1].prenom)}, notre année</h1>
@@ -651,7 +788,8 @@ function ecranRecap() {
     </section>
     <section class="pile reglages" style="gap:4px">
       <b style="font-family:var(--titre);font-size:14px;margin-bottom:6px">Réglages</b>
-      <div class="reglage"><div><span class="r1">Notifications</span><span class="r2">Quand l'autre poste, et vers 21 h si tu n'as pas posté</span></div><button type="button" class="switch" id="sw-rappel" role="switch" aria-checked="false" aria-label="Notifications"><i></i></button></div>
+      <div class="reglage"><div><span class="r1">Notifications</span><span class="r2">Sur ce téléphone</span></div><button type="button" class="switch" id="sw-rappel" role="switch" aria-checked="false" aria-label="Notifications"><i></i></button></div>
+      <div id="choix-notifs"></div>
       <div class="reglage"><div><span class="r1">Lieu de mes photos</span><span class="r2">Pour la carte de l'année</span></div><button type="button" class="switch" id="sw-lieu" role="switch" aria-checked="${lieuActif()}" aria-label="Lieu de mes photos"><i></i></button></div>
       <p class="note" id="reglage-etat" style="text-align:left"></p>
     </section>
@@ -667,18 +805,19 @@ function ecranRecap() {
   const bt = document.getElementById('trajets');
   if (bt) bt.onclick = () => { const on = lireReglage('trajets', '0') !== '1'; ecrireReglage('trajets', on ? '1' : '0'); bt.textContent = on ? 'Masquer les trajets' : 'Afficher les trajets'; dessinerCarte(); };
   if (document.getElementById('carte')) dessinerCarte().catch(() => { document.getElementById('carte').innerHTML = '<p class="note" style="padding:20px">La carte n\'a pas pu se charger.</p>'; });
-  document.getElementById('film').onclick = film;
+  document.getElementById('film').onclick = () => film();
+  if (versReglages) { versReglages = false; setTimeout(() => app.querySelector('.reglages')?.scrollIntoView({ block: 'center' }), 60); }
   document.getElementById('zip').onclick = toutTelecharger;
-  document.getElementById('deco').onclick = async () => { await sb.auth.signOut(); if (window.caches) await caches.delete(CACHE_TETES); location.hash = '#/'; location.reload(); };
+  document.getElementById('deco').onclick = async () => { await desactiverRappel().catch(() => {}); ecrireReglage('notifs', ''); await sb.auth.signOut(); if (window.caches) await caches.delete(CACHE_TETES); location.hash = '#/'; location.reload(); };
 }
 
-async function film() {
-  const jours = [...S.parJour.keys()].sort();
+async function film(mois = '') {
+  const jours = [...S.parJour.keys()].filter((j) => j.startsWith(mois)).sort();
   if (!jours.length) return;
-  const lien = await urlsSignees(S.photos.map((p) => p.chemin));
+  const lien = await urlsSignees(S.photos.filter((p) => p.jour.startsWith(mois)).map((p) => p.chemin));
   const ecran = document.createElement('div');
   ecran.className = 'film';
-  ecran.setAttribute('role', 'dialog'); ecran.setAttribute('aria-label', "Le film de l'année");
+  ecran.setAttribute('role', 'dialog'); ecran.setAttribute('aria-label', mois ? 'Le film du mois' : "Le film de l'année");
   document.body.appendChild(ecran);
   let i = 0, pause = false;
   const prechargees = new Set();
@@ -811,6 +950,7 @@ async function editerLieu(id) {
 
 /* ---------- La photo de l'autre arrive en direct ---------- */
 let empreinte = '';
+navigator.serviceWorker?.addEventListener('message', () => { if (S.moi && !document.hidden && !document.querySelector('.feuille, .film') && !(location.hash || '').startsWith('#/recap')) chargerTout().then(router).catch(() => {}); });
 const calculerEmpreinte = () => S.photos.map((p) => p.id + (p.legende || '')).join('|') + '#' + (S.autreAujourdhui?.cree_le || '') + aujourdhui();
 setInterval(async () => {
   if (!S.moi || document.visibilityState !== 'visible' || document.querySelector('.feuille, .film')) return;
@@ -977,51 +1117,103 @@ function controlesCarte() {
   return `<div class="puces" role="group" aria-label="Mois affiché sur la carte">${puce('tout', "Toute l'année")}${moisDispo.map((m) => puce(m, moisCourt(m + '-01'))).join('')}</div>`;
 }
 
-/* ---------- Rappel du soir (notifications) ---------- */
+/* ---------- Notifications ---------- */
+let notif = null; // mes réglages, lus dans Supabase
+const HEURES = Array.from({ length: 31 }, (_, i) => { const m = 510 + i * 30; return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }); // de 8 h 30 à 23 h 30
+const heureDite = (h) => h.replace(/^0/, '').replace(':', ' h ').replace(' h 00', ' h');
+const FACTEUR = SUPABASE_URL + '/functions/v1/notifs-duo';
 function versOctets(b64) {
   const pad = '='.repeat((4 - (b64.length % 4)) % 4);
   const brut = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
   return Uint8Array.from([...brut].map((c) => c.charCodeAt(0)));
 }
-const notifsPossibles = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!VAPID_PUBLIC;
+const enTexte = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const notifsPossibles = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const estInstallee = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const appel = async (nom, args) => { const { data, error } = await sb.rpc(nom, args); if (error) throw new Error(/could not find|does not exist/i.test(error.message) ? "la partie Supabase n'est pas encore installée" : error.message); return data; };
+const pret = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, non) => setTimeout(() => non(new Error("l'app n'est pas prête, ferme-la et rouvre-la")), 10000))]);
 
 async function abonnementActuel() {
   if (!notifsPossibles()) return null;
-  const reg = await navigator.serviceWorker.ready;
-  return reg.pushManager.getSubscription();
+  return (await pret()).pushManager.getSubscription();
+}
+
+// Relie ce téléphone au facteur. Refait à chaque ouverture : c'est ce qui évite les notifs qui s'arrêtent sans prévenir.
+async function brancher(reparer) {
+  const rep = await fetch(FACTEUR, { method: 'POST' }).catch(() => null);
+  if (!rep?.ok) throw new Error('le serveur de notifs ne répond pas');
+  const { cle } = await rep.json(); let reg = await pret(), abo;
+  try { abo = await reg.pushManager.getSubscription(); } catch (e) { // abonnement illisible : on repart d'un service tout neuf
+    if (!reparer) throw e;
+    await reg.unregister(); await navigator.serviceWorker.register('sw.js'); reg = await pret(); abo = await reg.pushManager.getSubscription().catch(() => null);
+  }
+  if (abo?.options.applicationServerKey && enTexte(abo.options.applicationServerKey) !== cle) { await abo.unsubscribe(); abo = null; } // ancien système
+  if (!abo) abo = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: versOctets(cle) });
+  const j = abo.toJSON();
+  await appel('notif_abonner', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_page: new URL('./', location.href).href });
 }
 
 async function activerRappel() {
-  if (!VAPID_PUBLIC) throw new Error("il manque la ligne VAPID_PUBLIC dans config.js");
-  if (!notifsPossibles()) throw new Error(/iPhone|iPad/.test(navigator.userAgent) && !estInstallee() ? "sur iPhone, installe d'abord l'app sur l'écran d'accueil puis ouvre-la depuis l'icône" : "ce navigateur ne gère pas les notifications");
+  if (!notifsPossibles()) throw new Error(/iPhone|iPad/.test(navigator.userAgent) && !estInstallee() ? "sur iPhone, installe d'abord l'app sur l'écran d'accueil puis ouvre-la depuis l'icône" : 'ce navigateur ne gère pas les notifications');
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') throw new Error('notifications refusées (à autoriser dans les réglages du téléphone)');
-  const reg = await navigator.serviceWorker.ready;
-  let abo = await reg.pushManager.getSubscription();
-  if (!abo) abo = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: versOctets(VAPID_PUBLIC) });
-  const j = abo.toJSON();
-  const { error } = await sb.from('push_abos').upsert({ endpoint: j.endpoint, auteur: S.moi.email, abo: j });
-  if (error) throw error;
-  reg.showNotification('Notifications activées', { body: "Un petit mot vers 21 h si tu n'as pas posté, et quand l'autre poste sa photo.", icon: 'icons/icon-192.png', tag: 'rappel' });
+  await brancher(true);
 }
 
 async function desactiverRappel() {
   const abo = await abonnementActuel();
-  if (abo) { await sb.from('push_abos').delete().eq('endpoint', abo.endpoint); await abo.unsubscribe(); }
+  if (abo) { await appel('notif_desabonner', { p_endpoint: abo.endpoint }).catch(() => {}); await abo.unsubscribe(); }
+}
+
+async function preparerNotifs() {
+  const avant = !!notif + '' + abonne;
+  notif = await appel('notif_lire').catch(() => null);
+  let abo = null; try { abo = await abonnementActuel(); } catch { /* on verra à l'activation */ }
+  abonne = !!abo;
+  // Déjà d'accord : on rebranche en silence (et on passe de l'ancien système au nouveau)
+  if (notif && notifsPossibles() && Notification.permission === 'granted' && lireReglage('notifs', '') !== 'non' && (abo || lireReglage('notifs', '') === 'oui')) {
+    try { await brancher(); abonne = true; ecrireReglage('notifs', 'oui'); } catch (e) { console.warn(e); }
+  }
+  const h = location.hash || '#/';
+  if (avant !== !!notif + '' + abonne && (h === '#/' || h === '#') && !document.querySelector('.feuille, .film')) router();
+}
+
+async function relancer(b) {
+  try { await appel('notif_relancer'); notif.relance = true; b.outerHTML = `<p class="note">Relance envoyée à ${esc(S.autre.prenom)}</p>`; }
+  catch (e) { b.outerHTML = `<p class="note">${esc(e.message)}</p>`; }
+}
+
+function dessinerChoix() {
+  const z = document.getElementById('choix-notifs'); if (!z) return;
+  if (!abonne || !notif) { z.innerHTML = ''; return; }
+  const liste = (id, cle, t) => `<div class="reglage"><label for="${id}"><span class="r1">${t}</span><span class="r2">Seulement si tu n'as pas posté</span></label><select id="${id}" class="champ heure-choix" data-cle="${cle}"><option value="">jamais</option>${HEURES.map((h) => `<option value="${h}" ${notif[cle] === h ? 'selected' : ''}>${heureDite(h)}</option>`).join('')}</select></div>`;
+  z.innerHTML = `${liste('h1', 'rappel', 'Rappel')}${liste('h2', 'rappel2', 'Dernier rappel')}
+    <div class="reglage"><div><span class="r1">Quand ${esc(S.autre.prenom)} poste</span><span class="r2">Et que je n'ai pas encore posté</span></div><button type="button" class="switch" id="sw-photo" role="switch" aria-checked="${notif.photo}" aria-label="Quand ${esc(S.autre.prenom)} poste"><i></i></button></div>
+    <div class="reglage"><div><span class="r1">Vérifier que ça marche</span><span class="r2">Rien ne sonne entre minuit et 8 h 30</span></div><button type="button" class="btn-contour" id="essai">M'envoyer un test</button></div>`;
+  const out = document.getElementById('reglage-etat');
+  const garder = async (change) => {
+    const avant = { ...notif }; Object.assign(notif, change);
+    try { await appel('notif_regler', { p_rappel: notif.rappel || null, p_rappel2: notif.rappel2 || null, p_photo: notif.photo }); out.textContent = 'Enregistré.'; }
+    catch (e) { notif = avant; dessinerChoix(); out.textContent = 'Impossible : ' + e.message; }
+  };
+  z.querySelectorAll('select').forEach((x) => { x.onchange = () => garder({ [x.dataset.cle]: x.value || null }); });
+  z.querySelector('#sw-photo').onclick = (e) => { const v = !notif.photo; e.currentTarget.setAttribute('aria-checked', String(v)); garder({ photo: v }); };
+  z.querySelector('#essai').onclick = async () => { out.textContent = 'Envoi…'; try { await appel('notif_tester'); out.textContent = 'Envoyé. La notif arrive dans quelques secondes.'; } catch (e) { out.textContent = 'Impossible : ' + e.message; } };
 }
 
 async function brancherReglages() {
   const swR = document.getElementById('sw-rappel'); const swL = document.getElementById('sw-lieu');
   const etatR = document.getElementById('reglage-etat');
   if (!swR) return;
-  abonnementActuel().then((a) => swR.setAttribute('aria-checked', String(!!a))).catch(() => {});
+  swR.setAttribute('aria-checked', String(!!abonne)); dessinerChoix();
+  if (!notif) appel('notif_lire').then((n) => { notif = n; dessinerChoix(); }).catch(() => {});
   swR.onclick = async () => {
     const actif = swR.getAttribute('aria-checked') === 'true';
     swR.disabled = true; etatR.textContent = actif ? 'Désactivation…' : 'Activation…';
     try {
-      if (actif) { await desactiverRappel(); swR.setAttribute('aria-checked', 'false'); etatR.textContent = 'Notifications désactivées.'; }
-      else { await activerRappel(); swR.setAttribute('aria-checked', 'true'); etatR.textContent = 'Notifications activées pour ce téléphone.'; }
+      if (actif) { await desactiverRappel(); abonne = false; ecrireReglage('notifs', 'non'); swR.setAttribute('aria-checked', 'false'); etatR.textContent = 'Notifications désactivées.'; }
+      else { await activerRappel(); abonne = true; notif = await appel('notif_lire'); ecrireReglage('notifs', 'oui'); swR.setAttribute('aria-checked', 'true'); etatR.textContent = 'Notifications activées pour ce téléphone.'; }
+      dessinerChoix();
     } catch (e) { etatR.textContent = 'Impossible : ' + (e.message || e); }
     swR.disabled = false;
   };
@@ -1086,6 +1278,15 @@ async function router() {
 app.addEventListener('click', (e) => {
   const p = e.target.closest('[data-poster]');
   if (p) { choisir(p.dataset.poster, p.dataset.mode); return; }
+  const rm = e.target.closest('[data-recap-mois]');
+  if (rm) { volet = 'mois'; S.moisRecap = rm.dataset.recapMois; location.hash = '#/recap'; return; }
+  const rel = e.target.closest('[data-relancer]');
+  if (rel) { rel.disabled = true; relancer(rel); return; }
+  if (e.target.closest('[data-notifs]')) { volet = 'annee'; versReglages = true; location.hash = '#/recap'; return; }
+  const vo = e.target.closest('[data-volet]');
+  if (vo) { volet = vo.dataset.volet; ecranRecap(); window.scrollTo(0, 0); return; }
+  const mr = e.target.closest('[data-mois-recap]');
+  if (mr && !mr.disabled) { S.moisRecap = mr.dataset.moisRecap; ecranRecap(); return; }
   const li = e.target.closest('[data-lieu]');
   if (li) { editerLieu(li.dataset.lieu); return; }
   const lg = e.target.closest('[data-legende]');
@@ -1121,7 +1322,21 @@ async function demarrer() {
   await Promise.all([chargerTout(), Promise.race([chargerTetes().catch(() => {}), new Promise((ok) => setTimeout(ok, 3000))])]);
   empreinte = calculerEmpreinte();
   router();
+  preparerNotifs().catch(() => {});
 }
+
+// Nouvelle version en ligne ? L'app se recharge toute seule, sauf si tu es en train de faire quelque chose
+let verifieA = 0;
+async function versionNeuve() {
+  if (document.hidden || Date.now() - verifieA < 60000) return; verifieA = Date.now();
+  try {
+    const { version } = await (await fetch('version.json', { cache: 'no-store' })).json();
+    if (!version || version === VERSION || document.querySelector('.feuille, .film') || document.activeElement?.matches('input')) return;
+    const d = JSON.parse(sessionStorage.getItem('365_version') || '{}'); if (d.v === version && Date.now() - d.t < 600000) return;
+    sessionStorage.setItem('365_version', JSON.stringify({ v: version, t: Date.now() })); location.reload();
+  } catch { /* pas de réseau : on verra plus tard */ }
+}
+document.addEventListener('visibilitychange', versionNeuve); setInterval(versionNeuve, 300000); setTimeout(versionNeuve, 5000);
 
 if (!configOk) {
   app.innerHTML = '<h1 class="h-moyen">Presque prêt</h1><p class="sous">Il reste à remplir le fichier config.js avec l\'adresse et la clé de ton projet Supabase (voir le guide).</p>';
